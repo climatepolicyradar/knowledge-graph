@@ -1074,6 +1074,38 @@ def log_classifier_energy_to_wandb(
             logger.warning(f"Failed to log inference energy for {spec} to W&B: {e}")
 
 
+async def roll_up_inference_energy(
+    config: Config,
+    inference_group: str,
+    classifier_specs: Sequence[ClassifierSpec],
+    batches_dispatched: dict[ClassifierSpec, int],
+) -> EnergyReport | None:
+    """
+    Sum an inference run's energy records and log them to Prefect and WandB.
+
+    Returns the total or None if the roll-up failed so inference can continue without it.
+    """
+    logger = get_logger()
+    try:
+        records = await read_inference_energy_records(config, inference_group)
+        classifier_energies = sum_energy_by_classifier(records)
+        energy_total = sum(
+            (c.report for c in classifier_energies.values()), EnergyReport()
+        )
+        energy_total.log(None, phase="inference_total")
+        log_classifier_energy_to_wandb(
+            config,
+            inference_group,
+            classifier_specs,
+            classifier_energies,
+            batches_dispatched,
+        )
+        return energy_total
+    except Exception as e:
+        logger.warning(f"Failed to roll up inference energy: {e}")
+        return None
+
+
 async def _inference_batch_of_documents(
     batch: list[DocumentStem],
     config_json: JsonDict,
@@ -1766,6 +1798,9 @@ async def inference(
             all_raw_successes.extend(raw_successes)
             all_raw_failures.extend(raw_failures)
 
+    energy_total = await roll_up_inference_energy(
+        config, inference_group, classifier_specs, batches_dispatched
+    )
     # The type of response when running as a sub deployment is:
     #   <class 'inference.BatchInferenceResult'>
     all_successes = [
@@ -1813,6 +1848,7 @@ async def inference(
         removal_details=removal_details,
         skipped_by_cache=skipped_by_cache,
         run_output_identifier=run_output_identifier,
+        energy_total=energy_total,
     )
 
     try:
@@ -1886,6 +1922,7 @@ async def create_inference_summary_artifact(
     removal_details: dict[ClassifierSpec, int],
     skipped_by_cache: dict[ClassifierSpec, set[DocumentStem]],
     run_output_identifier: RunOutputIdentifier,
+    energy_total: EnergyReport | None = None,
 ) -> None:
     """Create an artifact with a summary about the inference run."""
 
@@ -1908,6 +1945,13 @@ async def create_inference_summary_artifact(
 - **Failed classifiers**: {len(failed_classifier_specs)}
 - **Classifiers with removals**: {len(removal_details)}
 - **Run output identifier**: {run_output_identifier}
+"""
+    if energy_total is not None:
+        overview_description += f"""
+## Total inference run energy
+- **Total**: {energy_total.total_kwh:.4f} kWh, {energy_total.total_kgco2e:.4f} kgCO2e, {energy_total.total_water_l:.3f} L water
+- **Local compute**: {energy_total.local_kwh:.4f} kWh over {energy_total.duration_s:.0f}s
+- **LLM**: {energy_total.llm_kwh:.4f} kWh from {energy_total.llm_requests} requests
 """
     # Create classifier details table
     classifier_details = [
