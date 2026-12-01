@@ -782,6 +782,15 @@ async def create_inference_on_batch_summary_artifact(
 - **Failed documents**: {failed_documents}
 - **Unknown failures**: {unknown_failures_count}
 """
+    if energy is not None:
+        overview_description += f"""
+## Energy (classifier step)
+- **Total**: {energy.total_kwh:.6f} kWh, {energy.total_kgco2e:.6f} kgCO2e, {energy.total_water_l:.6f} L water
+- **Local compute**: {energy.local_kwh:.6f} kWh over {energy.duration_s:.1f}s
+- **LLM**: {energy.llm_kwh:.6f} kWh from {energy.llm_requests} requests
+"""
+        if energy.llm_requests_not_estimated:
+            overview_description += f"- **LLM requests not estimated**: {energy.llm_requests_not_estimated}\n"
 
     document_details = (
         [

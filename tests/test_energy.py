@@ -1,3 +1,4 @@
+import json
 from unittest.mock import patch
 
 import pytest
@@ -57,6 +58,25 @@ def test_reports_add_up():
     assert total.total_kwh == 3.0 + 1.0
     assert total.total_kgco2e == pytest.approx(0.6 + 0.2)
     assert total.total_water_l == pytest.approx(1.0 + 2.0)
+
+
+def test_from_dict_round_trips_to_dict():
+    """As stored in S3 energy records"""
+    report = EnergyReport(
+        local_kwh=1.0,
+        duration_s=3.5,
+        local_kgco2e=0.2,
+        llm_kwh_min=0.5,
+        llm_kwh_max=1.5,
+        llm_requests=2,
+        llm_requests_not_estimated=1,
+    )
+    assert EnergyReport.from_dict(json.loads(json.dumps(report.to_dict()))) == report
+
+
+def test_from_dict_defaults_missing_fields_and_ignores_unknown_keys():
+    report = EnergyReport.from_dict({"local_kwh": 1.0, "not_a_field": 99})
+    assert report == EnergyReport(local_kwh=1.0)
 
 
 def test_track_compute_energy_usage_usage_measures_local_and_estimates_llm():
