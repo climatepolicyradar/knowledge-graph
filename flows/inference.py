@@ -60,6 +60,7 @@ from flows.utils import (
 )
 from knowledge_graph.classifier import Classifier
 from knowledge_graph.cloud import get_async_session, get_aws_ssm_param
+from knowledge_graph.energy import EnergyReport, track_compute_energy_usage
 from knowledge_graph.labelled_passage import LabelledPassage
 from knowledge_graph.span import Span
 from knowledge_graph.utils import (
@@ -92,6 +93,8 @@ AWS_ENV: str = os.environ["AWS_ENV"]
 S3_BLOCK_RESULTS_CACHE: str = f"s3-bucket/cpr-{AWS_ENV}-prefect-results-cache"
 
 METADATA_FILE_NAME = "metadata.json"
+# Per-batch-attempt energy records in the cache bucket, summed by the parent flow
+INFERENCE_ENERGY_PREFIX: Final[str] = "inference_energy/"
 
 DocumentRunIdentifier: TypeAlias = tuple[str, str, str]
 FilterResult = NamedTuple(
@@ -808,6 +811,7 @@ async def create_inference_on_batch_summary_artifact(
     unknown_failures: Sequence[BaseException],
     flow_run_name: str | None,
     config: Config,
+    energy: EnergyReport | None = None,
 ):
     """Create an artifact with a summary about a batch inference run."""
 
@@ -917,6 +921,59 @@ def _current_flow_run() -> FlowRun | None:
     return None
 
 
+async def write_inference_energy_record(
+    config: Config,
+    inference_group: str | None,
+    classifier_spec: ClassifierSpec,
+    energy: EnergyReport,
+    n_documents: int,
+    n_passages: int,
+) -> None:
+    """
+    Write one batch attempt's energy use to S3, for the parent flow to sum.
+
+    :param inference_group: The parent inference run. If None (a batch run on its
+        own), nothing is written.
+    """
+    if inference_group is None:
+        return
+
+    logger = get_logger()
+    try:
+        flow_run = _current_flow_run()
+        flow_run_id = str(flow_run.id) if flow_run else f"local-{generate_slug(2)}"
+        # Prefect's attempt number
+        attempt = flow_run.run_count if flow_run else 1
+
+        record = {
+            "inference_group": inference_group,
+            "classifier_spec": str(classifier_spec),
+            "classifier_spec_json": classifier_spec.model_dump(mode="json"),
+            "wikibase_id": str(classifier_spec.wikibase_id),
+            "flow_run_id": flow_run_id,
+            "attempt": attempt,
+            "n_documents": n_documents,
+            "n_passages": n_passages,
+            "energy": energy.to_dict(),
+        }
+        key = f"{INFERENCE_ENERGY_PREFIX}{inference_group}/{flow_run_id}-{attempt}.json"
+
+        session = get_async_session(
+            region_name=config.bucket_region,
+            aws_env=config.aws_env,
+        )
+        async with session.client("s3") as s3_client:
+            await s3_client.put_object(
+                Bucket=config.cache_bucket_str,
+                Key=key,
+                Body=json.dumps(record).encode("utf-8"),
+                ContentType="application/json",
+            )
+        logger.info(f"Stored energy record at s3://{config.cache_bucket_str}/{key}")
+    except Exception as e:
+        logger.warning(f"Failed to store energy record for {classifier_spec}: {e}")
+
+
 async def _inference_batch_of_documents(
     batch: list[DocumentStem],
     config_json: JsonDict,
@@ -940,14 +997,19 @@ async def _inference_batch_of_documents(
     wandb_api_key = SecretStr(
         get_aws_ssm_param("WANDB_API_KEY", aws_env=config.aws_env)
     )
+    classifier_spec = ClassifierSpec(**classifier_spec_json)
 
     # Load classifier
     wandb.login(key=wandb_api_key.get_secret_value())  # pyright: ignore[reportOptionalMemberAccess, reportAttributeAccessIssue]
     run = wandb.init(  # pyright: ignore[reportAttributeAccessIssue]
         entity=config.wandb_entity,
         job_type="concept_inference",
+        group=inference_group,
+        config={
+            "classifier_spec": str(classifier_spec),
+            "n_documents": len(batch),
+        },
     )
-    classifier_spec = ClassifierSpec(**classifier_spec_json)
     logger.info(f"Loading classifier {classifier_spec}")
     classifier = await load_classifier_from_model_registry(run, config, classifier_spec)
     if not classifier.concept.wikibase_id:
@@ -1034,14 +1096,27 @@ async def _inference_batch_of_documents(
         )
         for load_result in runnable
     ]
-    inferences_results: list[
-        tuple[DocumentStem, Exception | SingleDocumentInferenceResult] | BaseException
-    ] = await asyncio.gather(*tasks, return_exceptions=True)
+    with track_compute_energy_usage() as inference_energy:
+        inferences_results: list[
+            tuple[DocumentStem, Exception | SingleDocumentInferenceResult]
+            | BaseException
+        ] = await asyncio.gather(*tasks, return_exceptions=True)
     (
         inferences_successes,
         inferences_failures,
         inferences_unknown_failures,
     ) = process_single_document_inference(inferences_results)
+
+    n_passages = sum(r.n_passages for r in inferences_successes)
+    inference_energy.log(run, phase="inference", n_passages=n_passages)
+    await write_inference_energy_record(
+        config,
+        inference_group,
+        classifier_spec,
+        inference_energy,
+        len(batch),
+        n_passages,
+    )
 
     # Store labelled passages in s3
     session = get_async_session(
@@ -1091,7 +1166,10 @@ async def _inference_batch_of_documents(
         all_unknown_failures,
         flow_run_name,
         config,
+        energy=inference_energy,
     )
+    # Let the artifact be uploaded
+    run.finish()
 
     batch_inference_result = BatchInferenceResult(
         batch_document_stems=batch,
