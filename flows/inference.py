@@ -3,6 +3,7 @@ import json
 import os
 import random
 from collections.abc import Generator, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -923,6 +924,154 @@ async def write_inference_energy_record(
         logger.info(f"Stored energy record at s3://{config.cache_bucket_str}/{key}")
     except Exception as e:
         logger.warning(f"Failed to store energy record for {classifier_spec}: {e}")
+
+
+async def read_inference_energy_records(
+    config: Config, inference_group: str
+) -> list[dict]:
+    """
+    Read all energy records for a given inference group from S3. Unreadable records are logged and skipped
+
+    :param inference_group: The parent inference run.
+    :return: A list of energy records.
+    """
+    logger = get_logger()
+
+    session = get_async_session(
+        region_name=config.bucket_region,
+        aws_env=config.aws_env,
+    )
+    async with session.client("s3") as s3_client:
+        page_iterator = await get_bucket_paginator(
+            config, f"{INFERENCE_ENERGY_PREFIX}{inference_group}/", s3_client
+        )
+        # Get all keys for the energy records in the inference group
+        keys: list[str] = []
+        async for page in page_iterator:
+            for obj in page.get("Contents", []):
+                keys.append(obj["Key"])  # pyright: ignore[reportTypedDictNotRequiredAccess]
+        logger.info(f"Found {len(keys)} energy records for {inference_group}")
+
+        async def _read(key: str) -> dict:
+            obj = await s3_client.get_object(Bucket=config.cache_bucket_str, Key=key)
+            return json.loads(await obj["Body"].read())  # pyright: ignore[reportUnknownVariableType]
+
+        semaphore = asyncio.Semaphore(config.s3_concurrency_limit)
+
+        results = await asyncio.gather(
+            *(
+                wait_for_semaphore(semaphore, return_with(key, _read(key)))
+                for key in keys
+            ),
+            return_exceptions=True,
+        )
+
+        # Process results, logging and omitting any failures
+        records: list[dict] = []
+        for result in results:
+            if isinstance(result, BaseException):
+                logger.warning(f"Failed to read energy record: {result}")
+                continue
+            key, record = result
+            if isinstance(record, Exception):
+                logger.warning(f"Failed to read energy record for {key}: {record}")
+                continue
+            records.append(record)
+
+    logger.info(f"Read {len(records)}/{len(keys)} energy records")
+    return records
+
+
+@dataclass
+class ClassifierEnergy:
+    """
+    Summed energy for one classifier across all batch attempts in an inference run.
+
+    Counts documents per attempt so if a batch is retried they are counted twice.
+    """
+
+    report: EnergyReport = field(default_factory=EnergyReport)
+    n_documents: int = 0
+    n_passages: int = 0
+    n_attempts: int = 0
+
+
+def sum_energy_by_classifier(records: list[dict]) -> dict[str, ClassifierEnergy]:
+    """
+    Sum energy records by classifier spec string.
+
+    Totals include all batch attempts.
+    """
+
+    logger = get_logger()
+    classifier_energies: dict[str, ClassifierEnergy] = {}
+    for record in records:
+        spec = record.get("classifier_spec")
+        if not spec:
+            logger.warning(
+                f"Energy record missing classifier_spec (flow run {record.get('flow_run_id')}), skipping"
+            )
+            continue
+        classifier_energy = classifier_energies.setdefault(spec, ClassifierEnergy())
+        classifier_energy.report = classifier_energy.report + EnergyReport.from_dict(
+            record.get("energy", {})
+        )
+        classifier_energy.n_documents += record.get("n_documents", 0)
+        classifier_energy.n_passages += record.get("n_passages", 0)
+        classifier_energy.n_attempts += 1
+    return classifier_energies
+
+
+def log_classifier_energy_to_wandb(
+    config: Config,
+    inference_group: str,
+    classifier_specs: Sequence[ClassifierSpec],
+    classifier_energies: dict[str, ClassifierEnergy],
+    batches_dispatched: dict[ClassifierSpec, int],
+) -> None:
+    """
+    Log energy usage for each classifier in an inference run to wandb.
+
+    :param classifier_energies: A dict mapping classifier spec strings to ClassifierEnergy objects.
+    :param batches_dispatched: A dict mapping classifier specs to the number of batches dispatched for that classifier.
+    """
+    logger = get_logger()
+    if config.wandb_api_key is None:
+        logger.warning("WandB API key not set, skipping energy logging to WandB")
+        return
+    wandb.login(key=config.wandb_api_key.get_secret_value())  # pyright: ignore[reportAttributeAccessIssue]
+    for spec in classifier_specs:
+        n_batches = batches_dispatched.get(spec, 0)
+        if n_batches == 0:
+            # All documents were cached, so nothing ran
+            logger.info(f"No batches dispatched for {spec}, skipping energy logging")
+            continue
+        classifier_energy = classifier_energies.get(str(spec), ClassifierEnergy())
+        try:
+            run = wandb.init(  # pyright: ignore[reportAttributeAccessIssue]
+                entity=config.wandb_entity,
+                project=spec.wikibase_id,
+                job_type="concept_inference_energy",
+                group=inference_group,
+                config={
+                    "classifier_spec": str(spec),
+                    "inference_group": inference_group,
+                },
+            )
+            classifier_energy.report.log(
+                run, phase="inference", n_passages=classifier_energy.n_passages
+            )
+            run.summary.update(
+                {
+                    "n_documents": classifier_energy.n_documents,
+                    "n_passages": classifier_energy.n_passages,
+                    "n_batches_dispatched": n_batches,
+                    "n_batch_attempts_reported": classifier_energy.n_attempts,
+                }
+            )
+            run.finish()
+        except Exception as e:
+            logger.warning(f"Failed to log inference energy for {spec} to W&B: {e}")
 
 
 async def _inference_batch_of_documents(
