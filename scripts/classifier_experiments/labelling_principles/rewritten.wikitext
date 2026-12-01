@@ -18,7 +18,7 @@ Since 2024-08-01; updated 2026-11-26
 
 When in doubt, label the word / phrase rather than excluding it: more context helps users scan otherwise similar results.
 
-Some concepts may need a stricter approach to keep results useful. For example, for the climate justice classifiers, required an action or normative argument, not just a description of injustice. This ensured that the classifier picked up mentions of where justice was being implemented, but excluded mentions describing inequities with no action to address them.
+Some concepts may need a stricter approach to keep results useful. For example, the climate justice classifiers required an action or normative argument, not just a description of injustice. This ensured that the classifier picked up mentions of where justice was being implemented, but excluded mentions describing inequities with no action to address them.
 
 === Principle of comprehensiveness ===
 
@@ -32,13 +32,13 @@ Since 2024-09-19
 
 Label a keyword nested in a longer term if its meaning is unchanged e.g. label '''flood''' in '''flood management''' for the concept "flood".
 
-Do not label the nested keyword if the longer term changes its meaning such that the concept no longer fits under its parent or contradict the concept's definition e.g. do not label '''aviation fuel''' in the '''sustainable aviation fuel'''.
+Do not label the nested keyword if the longer term changes its meaning such that the concept no longer fits under its parent or contradicts the concept's definition e.g. do not label '''aviation fuel''' in '''sustainable aviation fuel'''.
 
 === Proper names of ministries and legislation ===
 
 Since 2024-08-01
 
-Label the full name of a relevant government department, law or policy, e.g. '''Oil Spill Liability Trust Fund''' or '''Water Resource Management Act'''
+Label the full name of a relevant government department, law or policy, e.g. '''Oil Spill Liability Trust Fund''' or '''Water Resource Management Act'''.
 
 === Handling modifiers ===
 
@@ -86,7 +86,7 @@ We tend not to label URLs and reference lists, as users are unlikely to search f
 
 Since 2026-11-19
 
-When multiple instances of a same concept appear together in a paragraph or a list, label each one separately. For example, in "Nepal is implementing a range of adaptation actions including establishing early warning systems, expanding green spaces in cities, and building public cool shelters", label '''establishing early warning systems''', '''expanding green spaces in cities''', and '''building public cool shelters''' as separate instances of '''adaptation/resilience'''.
+When multiple instances of the same concept appear together in a paragraph or a list, label each one separately. For example, in "Nepal is implementing a range of adaptation actions including establishing early warning systems, expanding green spaces in cities, and building public cool shelters", label '''establishing early warning systems''', '''expanding green spaces in cities''', and '''building public cool shelters''' as separate instances of '''adaptation/resilience'''.
 
 === Final check ===
 
