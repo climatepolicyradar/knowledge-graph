@@ -1559,6 +1559,7 @@ async def inference(
     requested_document_stems: set[DocumentStem] = set()
     cpu_batches: list[ParameterisedFlow] = []
     gpu_batches: list[ParameterisedFlow] = []
+    batches_dispatched: dict[ClassifierSpec, int] = {}
     removal_details: dict[ClassifierSpec, int] = {}
     skipped_by_cache: dict[ClassifierSpec, set[DocumentStem]] = {}
     existing_results_count: dict[ClassifierSpec, int] = {}
@@ -1615,8 +1616,9 @@ async def inference(
         requested_document_stems.update(documents_to_process)
         requested_document_stems.update(skipped_by_cache[classifier_spec])
         removal_details[classifier_spec] = len(filter_result.removed)
-
+        batches_dispatched[classifier_spec] = 0
         for document_batch in iterate_batch(documents_to_process, batch_size):
+            batches_dispatched[classifier_spec] += 1
             params = parameters(classifier_spec, document_batch)
             if (
                 classifier_spec.compute_environment
