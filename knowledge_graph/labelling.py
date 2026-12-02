@@ -27,7 +27,10 @@ from pydantic import SecretStr
 
 from knowledge_graph.classifier import Classifier
 from knowledge_graph.classifier.classifier import ProbabilityCapableClassifier
-from knowledge_graph.classifier.large_language_model import LLMClassifier
+from knowledge_graph.classifier.large_language_model import (
+    LLMClassifier,
+    LLMClassifierPrompt,
+)
 from knowledge_graph.concept import Concept
 from knowledge_graph.ensemble import Ensemble
 from knowledge_graph.ensemble.aggregation import SpanAggregator, UnionAggregator
@@ -50,7 +53,7 @@ LLM_PRELABELLED_METADATA_KEY = "llm_prelabelled"
 
 
 def create_llm_ensemble_for_prelabelling_validation_dataset(
-    concept: Concept,
+    concept: Concept, system_prompt_template: LLMClassifierPrompt
 ) -> Ensemble:
     """
     Create an LLM ensemble for pre-labelling examples for validation datasets.
@@ -67,18 +70,21 @@ def create_llm_ensemble_for_prelabelling_validation_dataset(
             model_name="openrouter:anthropic/claude-opus-5",
             random_seed=1,
             temperature=temperature,
+            system_prompt_template=system_prompt_template,
         ),
         LLMClassifier(
             concept=concept,
             model_name="openrouter:anthropic/claude-opus-5",
             random_seed=2,
             temperature=temperature,
+            system_prompt_template=system_prompt_template,
         ),
         LLMClassifier(
             concept=concept,
             model_name="openrouter:google/gemini-3.1-pro-preview",
             random_seed=3,
             temperature=temperature,
+            system_prompt_template=system_prompt_template,
         ),
     ]
 

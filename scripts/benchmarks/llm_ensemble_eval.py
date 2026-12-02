@@ -45,7 +45,6 @@ from rich.console import Console
 from rich.table import Table
 
 from knowledge_graph.classifier.large_language_model import (
-    DEFAULT_SYSTEM_PROMPT,
     LLMClassifier,
     LLMClassifierPrompt,
 )
@@ -59,6 +58,7 @@ from scripts.active_learning.plot_ensemble_metrics import (
     create_plots,
     create_predictions_dataframe,
 )
+from scripts.benchmarks.legacy_prompt import LEGACY_SYSTEM_PROMPT
 from scripts.custom_concept_training.q32_train_llm import (
     CONCEPT_DEFINITION,
     get_concept_description,
@@ -493,7 +493,7 @@ def main(
     # get_labelling_guidelines() — same path as q32_train_llm.train().
     labelling_guidelines = get_labelling_guidelines()
     base_prompt_template = LLMClassifierPrompt(
-        system_prompt_template=DEFAULT_SYSTEM_PROMPT,
+        system_prompt_template=LEGACY_SYSTEM_PROMPT,
         labelling_guidelines=labelling_guidelines,
     )
     base_kwargs: dict[str, Any] = {
