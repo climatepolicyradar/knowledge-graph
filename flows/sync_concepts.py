@@ -34,7 +34,8 @@ def concepts_to_dataframe(concepts: list[Concept]) -> pl.DataFrame:
     df = pl.DataFrame(
         [
             concept.model_dump(
-                exclude={"labelled_passages", "classifier_ids"}, mode="python"
+                exclude={"labelled_passages", "classifier_ids", "scope_notes"},
+                mode="python",
             )
             for concept in concepts
         ]

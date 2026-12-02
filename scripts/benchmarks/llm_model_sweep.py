@@ -1,7 +1,7 @@
 r"""
 Benchmark several LLMs on concepts against gold passages.
 
-Every classifier uses the same prompt, with only model_name swapped. The first model is the baseline. Each classifier is evaluated
+Every classifier uses the same prompt, built from the concept store (Help:Labelling principles + the concept's preferred scope notes), with only model_name swapped. The first model is the baseline. Each classifier is evaluated
 against the concept's human-labelled passages in Argilla, and results are appended to a
 CSV as they land, so an interrupted run resumes by skipping finished (concept, model)
 pairs.
@@ -41,7 +41,10 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from knowledge_graph.classifier.large_language_model import LLMClassifier
+from knowledge_graph.classifier.large_language_model import (
+    LLMClassifier,
+    build_llm_classifier_prompt_async,
+)
 from knowledge_graph.cloud import AwsEnv, get_aws_ssm_param
 from knowledge_graph.concept import Concept
 from knowledge_graph.identifiers import WikibaseID
@@ -52,6 +55,7 @@ from knowledge_graph.operations.evaluate import (
     evaluate_classifier,
 )
 from knowledge_graph.operations.get_concept import get_concept_async
+from knowledge_graph.wikibase import WikibaseSession
 
 console = Console()
 
@@ -311,6 +315,7 @@ async def run_sweep(
     done = writer.done()
     skipped: list[tuple[str, str]] = []
     baseline = models[0]
+    session = WikibaseSession()
 
     for index, wikibase_id in enumerate(concepts, start=1):
         console.rule(f"[{index}/{len(concepts)}] {wikibase_id}")
@@ -319,7 +324,8 @@ async def run_sweep(
         if not concept.labelled_passages:
             skipped.append((wikibase_id, "no labelled passages"))
             continue
-        base_kwargs: dict[str, Any] = {}
+        prompt = await build_llm_classifier_prompt_async(concept, session)
+        base_kwargs: dict[str, Any] = {"system_prompt_template": prompt}
 
         for model_name in models:
             if (wikibase_id, model_name) in done:

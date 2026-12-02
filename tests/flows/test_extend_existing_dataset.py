@@ -48,6 +48,10 @@ def patched_extend_dependencies(labelled_passages, mock_concept, test_config):
             new_callable=AsyncMock,
             return_value=ARTIFACT,
         ) as mock_sample,
+        patch(
+            "flows.extend_existing_dataset.build_llm_classifier_prompt_async",
+            new_callable=AsyncMock,
+        ) as mock_build_prompt,
     ):
         mock_load.return_value = labelled_passages
         mock_config_cls.create = AsyncMock(return_value=test_config)
@@ -65,6 +69,7 @@ def patched_extend_dependencies(labelled_passages, mock_concept, test_config):
             "run_extend": mock_run_extend,
             "get_ids": mock_get_ids,
             "sample": mock_sample,
+            "build_prompt": mock_build_prompt,
         }
 
 
@@ -278,7 +283,10 @@ async def test_prelabels_with_an_llm_ensemble_when_enabled(
     )
 
     create_ensemble = patched_extend_dependencies["create_ensemble"]
-    create_ensemble.assert_called_once_with(mock_concept)
+    create_ensemble.assert_called_once_with(
+        mock_concept,
+        system_prompt_template=patched_extend_dependencies["build_prompt"].return_value,
+    )
 
     kwargs = patched_extend_dependencies["run_extend"].call_args.kwargs
     assert kwargs["suggestion_model"] is create_ensemble.return_value
