@@ -3238,3 +3238,114 @@ async def test_inference_batch_of_documents_cpu_tracks_energy_of_failed_attempts
         assert EnergyReport.from_dict(record["energy"]) == FAKE_ENERGY
 
     assert mock_run.finish.call_count == 1 + INFERENCE_BATCH_RETRIES
+
+
+@pytest.mark.asyncio
+async def test_inference_batch_of_documents_cpu_survives_energy_logging_failure(
+    test_config,
+    mock_classifiers_dir,
+    mock_wandb,
+    mock_s3_async_client,
+    mock_async_bucket_documents,
+    mock_prefect_s3_block,
+):
+    """A W&B error while logging energy must not fail the batch"""
+    _, mock_run, _ = mock_wandb
+    mock_run.summary.update.side_effect = Exception("W&B is down")
+    test_config.local_classifier_dir = mock_classifiers_dir
+
+    batch = [DocumentStem(Path(mock_async_bucket_documents[0]).stem)]
+    classifier_spec = ClassifierSpec(
+        wikibase_id=WikibaseID("Q788"),
+        classifier_id="6vxrmcuf",
+        wandb_registry_version="v7",
+    )
+    config_json = JsonDict(
+        {
+            "cache_bucket": test_config.cache_bucket,
+            "wandb_model_registry": test_config.wandb_model_registry,
+            "wandb_entity": test_config.wandb_entity,
+            "aws_env": test_config.aws_env.value,
+            "local_classifier_dir": str(test_config.local_classifier_dir),
+        }
+    )
+
+    inference_batch_of_documents_cpu.flow_run_name = "test-batch-energy-log-fails"
+    with patch(
+        "flows.inference.get_aws_ssm_param", return_value="retrieved-wandb-api-key"
+    ):
+        result = await inference_batch_of_documents_cpu(
+            batch=batch,
+            config_json=config_json,
+            classifier_spec_json=JsonDict(classifier_spec.model_dump()),
+            inference_group="test-group",
+        )
+
+    assert isinstance(result, BatchInferenceResult)
+    assert not result.failed
+
+    # The energy record and labels are still stored
+    records = await _read_energy_records_in_bucket(
+        mock_s3_async_client, test_config.cache_bucket, "test-group"
+    )
+    assert len(records) == 1
+    labels_key = f"{test_config.inference_document_target_prefix}{classifier_spec.wikibase_id}/{classifier_spec.classifier_id}/{batch[0]}.json"
+    response = await mock_s3_async_client.head_object(
+        Bucket=test_config.cache_bucket, Key=labels_key
+    )
+    assert response["ContentLength"] > 0
+
+
+@pytest.mark.asyncio
+async def test_inference_batch_of_documents_cpu_counts_passages_of_failed_documents(
+    test_config,
+    mock_classifiers_dir,
+    mock_wandb,
+    mock_s3_async_client,
+    mock_async_bucket_documents,
+    mock_prefect_s3_block,
+):
+    """Documents that fail after prediction still count, as their energy was used"""
+    test_config.local_classifier_dir = mock_classifiers_dir
+
+    batch = [DocumentStem(Path(mock_async_bucket_documents[0]).stem)]
+    classifier_spec = ClassifierSpec(
+        wikibase_id=WikibaseID("Q788"),
+        classifier_id="6vxrmcuf",
+        wandb_registry_version="v7",
+    )
+    config_json = JsonDict(
+        {
+            "cache_bucket": test_config.cache_bucket,
+            "wandb_model_registry": test_config.wandb_model_registry,
+            "wandb_entity": test_config.wandb_entity,
+            "aws_env": test_config.aws_env.value,
+            "local_classifier_dir": str(test_config.local_classifier_dir),
+        }
+    )
+
+    inference_batch_of_documents_cpu.flow_run_name = "test-batch-energy-failed-docs"
+    inference_batch_of_documents_cpu.retry_delay_seconds = 0
+    with (
+        patch(
+            "flows.inference.get_aws_ssm_param",
+            return_value="retrieved-wandb-api-key",
+        ),
+        patch(
+            "flows.inference._validate_spans",
+            side_effect=ValueError("invalid spans"),
+        ),
+        pytest.raises(Fault),
+    ):
+        await inference_batch_of_documents_cpu(
+            batch=batch,
+            config_json=config_json,
+            classifier_spec_json=JsonDict(classifier_spec.model_dump()),
+            inference_group="test-group",
+        )
+
+    records = await _read_energy_records_in_bucket(
+        mock_s3_async_client, test_config.cache_bucket, "test-group"
+    )
+    assert records
+    assert all(r["n_passages"] > 0 for r in records)

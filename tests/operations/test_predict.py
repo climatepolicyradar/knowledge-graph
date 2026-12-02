@@ -504,3 +504,38 @@ async def test_run_prediction_logs_energy_when_prediction_fails(
             )
 
     mock_predict_energy.log.assert_called_once_with(None, phase="predict", n_passages=2)
+
+
+@pytest.mark.asyncio
+async def test_run_prediction_logs_energy_when_upload_fails(
+    tmp_path, mock_predict_energy
+):
+    passages = [_passage(f"text {i}") for i in range(3)]
+    mock_run = MagicMock()
+    mock_run.name = "test-run"
+
+    with ExitStack() as stack:
+        for p in _predict_patches(tmp_path):
+            stack.enter_context(p)
+        mock_init = stack.enter_context(
+            patch("knowledge_graph.operations.predict.wandb.init")
+        )
+        mock_init.return_value.__enter__.return_value = mock_run
+        stack.enter_context(
+            patch(
+                "knowledge_graph.operations.predict.log_labelled_passages_artifact_to_wandb_run",
+                side_effect=RuntimeError("upload failed"),
+            )
+        )
+        with pytest.raises(RuntimeError, match="upload failed"):
+            await run_prediction(
+                wikibase_id=WikibaseID("Q787"),
+                classifier_wandb_path="climatepolicyradar/Q787/abc123:v0",
+                input_passages=passages,
+                track_and_upload=True,
+                exclude_training_data=False,
+            )
+
+    mock_predict_energy.log.assert_called_once_with(
+        mock_run, phase="predict", n_passages=3
+    )

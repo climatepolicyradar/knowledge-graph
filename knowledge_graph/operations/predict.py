@@ -389,34 +389,40 @@ async def run_prediction(
             logger.info(f"Saving {len(output_labelled_passages)} partial results...")
 
         finally:
-            if output_labelled_passages or already_predicted_passages:
-                all_passages = already_predicted_passages + output_labelled_passages
+            try:
+                if output_labelled_passages or already_predicted_passages:
+                    all_passages = already_predicted_passages + output_labelled_passages
 
-                labelled_passages_filename = (
-                    f"{classifier.id}_{run.name}.jsonl"
-                    if run
-                    else f"{classifier.id}.jsonl"
-                )
-                labelled_passages_path = (
-                    predictions_dir / wikibase_id / labelled_passages_filename
-                )
-                labelled_passages_jsonl = serialise_pydantic_list_as_jsonl(all_passages)
-
-                labelled_passages_path.parent.mkdir(parents=True, exist_ok=True)
-                labelled_passages_path.write_text(labelled_passages_jsonl)
-                logger.info(
-                    f"✓ Saved {len(all_passages)} passages to {labelled_passages_path}"
-                )
-
-                if track_and_upload and run:
-                    log_labelled_passages_artifact_to_wandb_run(
-                        all_passages, run=run, concept=classifier.concept
+                    labelled_passages_filename = (
+                        f"{classifier.id}_{run.name}.jsonl"
+                        if run
+                        else f"{classifier.id}.jsonl"
                     )
-                    log_labelled_passages_table_to_wandb_run(all_passages, run=run)
-                    logger.info(f"✓ Uploaded passages to W&B run {run.name}")
+                    labelled_passages_path = (
+                        predictions_dir / wikibase_id / labelled_passages_filename
+                    )
+                    labelled_passages_jsonl = serialise_pydantic_list_as_jsonl(
+                        all_passages
+                    )
 
-            if predict_energy is not None:
-                predict_energy.log(run, phase="predict", n_passages=passages_processed)
+                    labelled_passages_path.parent.mkdir(parents=True, exist_ok=True)
+                    labelled_passages_path.write_text(labelled_passages_jsonl)
+                    logger.info(
+                        f"✓ Saved {len(all_passages)} passages to {labelled_passages_path}"
+                    )
+
+                    if track_and_upload and run:
+                        log_labelled_passages_artifact_to_wandb_run(
+                            all_passages, run=run, concept=classifier.concept
+                        )
+                        log_labelled_passages_table_to_wandb_run(all_passages, run=run)
+                        logger.info(f"✓ Uploaded passages to W&B run {run.name}")
+            finally:
+                # Log energy even if saving or uploading the passages failed
+                if predict_energy is not None:
+                    predict_energy.log(
+                        run, phase="predict", n_passages=passages_processed
+                    )
 
         # Re-raise the exception after saving
         if prediction_exception:

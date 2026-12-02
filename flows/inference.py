@@ -1246,8 +1246,12 @@ async def _inference_batch_of_documents(
         inferences_unknown_failures,
     ) = process_single_document_inference(inferences_results)
 
-    n_passages = sum(r.n_passages for r in inferences_successes)
-    inference_energy.log(run, phase="inference", n_passages=n_passages)
+    # Count every passage the classifier was run on for energy tracking purposes
+    n_passages = sum(r.n_passages for r in runnable)
+    try:
+        inference_energy.log(run, phase="inference", n_passages=n_passages)
+    except Exception as e:
+        logger.warning(f"Failed to log inference energy to W&B: {e}")
     await write_inference_energy_record(
         config,
         inference_group,
