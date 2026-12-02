@@ -115,6 +115,25 @@ def test_duplicate_english_label_ignores_case_and_whitespace():
     ]
 
 
+def test_duplicate_english_label_reports_each_pair():
+    snapshot = make_snapshot(
+        make_item("Q1", label="a"),
+        make_item("Q2", label="a"),
+        make_item("Q3", label="a"),
+    )
+
+    issues = duplicate_english_label(snapshot)
+
+    assert [(i.entity_id, i.message) for i in issues] == [
+        ("Q1", "shares its English label with Q2"),
+        ("Q1", "shares its English label with Q3"),
+        ("Q2", "shares its English label with Q1"),
+        ("Q2", "shares its English label with Q3"),
+        ("Q3", "shares its English label with Q1"),
+        ("Q3", "shares its English label with Q2"),
+    ]
+
+
 def test_rules_ignore_statements_without_an_item_target():
     item = make_item(
         "Q1",
