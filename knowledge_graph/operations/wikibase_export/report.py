@@ -57,7 +57,10 @@ def thread_texts(diff: IssueDiff, snapshot_uri: str) -> list[str]:
 
     texts = []
     for rule, issues in sorted(by_rule.items()):
-        issues = sorted(issues, key=lambda issue: issue.entity_id)
+        # Shorter ids first, so Q2 comes before Q10
+        issues = sorted(
+            issues, key=lambda issue: (len(issue.entity_id), issue.entity_id)
+        )
         lines = [f"*{rule}*"]
         lines.extend(
             f"• {issue.entity_id}: {issue.message}"

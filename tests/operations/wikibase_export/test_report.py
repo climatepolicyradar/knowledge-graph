@@ -68,3 +68,14 @@ def test_thread_text_caps_at_20_per_rule():
     assert text.count("• ") == 20
     assert "Q019" in text and "Q020" not in text
     assert "5 more" in text and "s3://b/p" in text
+
+
+def test_thread_text_orders_ids_numerically():
+    issues = [
+        Issue(rule="r", severity="warning", entity_id=entity_id, message="m")
+        for entity_id in ["Q10", "Q2", "Q100"]
+    ]
+
+    (text,) = thread_texts(diff_issues(None, issues), "s3://b/p")
+
+    assert text.index("Q2:") < text.index("Q10:") < text.index("Q100:")
