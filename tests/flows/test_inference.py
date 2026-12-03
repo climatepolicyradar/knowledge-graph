@@ -5,10 +5,11 @@ import string
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from botocore.client import ClientError
@@ -20,7 +21,9 @@ from pydantic import ValidationError
 from flows.classifier_specs.spec_interface import ClassifierSpec, DontRunOnEnum
 from flows.inference import (
     INFERENCE_BATCH_RETRIES,
+    INFERENCE_ENERGY_PREFIX,
     BatchInferenceResult,
+    ClassifierEnergy,
     FilterResult,
     Metadata,
     ParameterisedFlow,
@@ -42,11 +45,16 @@ from flows.inference import (
     list_bucket_file_stems,
     load_classifier_from_model_registry,
     load_document,
+    log_classifier_energy_to_wandb,
     parse_client_error_details,
     process_single_document_inference,
+    read_inference_energy_records,
+    roll_up_inference_energy,
     run_classifier_inference_on_document,
     store_inference_result,
     store_metadata,
+    sum_energy_by_classifier,
+    write_inference_energy_record,
 )
 from flows.models import (
     BaseParserOutputV2,
@@ -59,6 +67,7 @@ from flows.utils import (
     Fault,
     JsonDict,
 )
+from knowledge_graph.energy import EnergyReport
 from knowledge_graph.identifiers import ClassifierID, ConceptID, Identifier, WikibaseID
 from knowledge_graph.labelled_passage import LabelledPassage
 from knowledge_graph.span import Span
@@ -67,6 +76,20 @@ from knowledge_graph.utils import (
     deserialise_pydantic_list_with_fallback,
     serialise_pydantic_list_as_jsonl,
 )
+
+# Returned by the stubbed tracker, so tests can assert exact values
+FAKE_ENERGY = EnergyReport(local_kwh=0.001, local_kgco2e=0.0005, duration_s=2.0)
+
+
+@pytest.fixture(autouse=True)
+def stub_compute_energy_usage(monkeypatch):
+    """Replace CodeCarbon, which is slow and may call out over HTTP"""
+
+    @contextmanager
+    def _fake_tracker():
+        yield FAKE_ENERGY
+
+    monkeypatch.setattr("flows.inference.track_compute_energy_usage", _fake_tracker)
 
 
 @pytest.fixture
@@ -914,6 +937,8 @@ async def test_inference_batch_of_documents_cpu(
     mock_wandb_init.assert_called_once_with(
         entity=test_config.wandb_entity,
         job_type="concept_inference",
+        group=None,
+        config={"classifier_spec": str(classifier_spec), "n_documents": len(batch)},
     )
     mock_get_aws_ssm_param.assert_called_once_with(
         "WANDB_API_KEY", aws_env=test_config.aws_env
@@ -1266,6 +1291,8 @@ async def test__inference_batch_of_documents(
     mock_wandb_init.assert_called_once_with(
         entity=test_config.wandb_entity,
         job_type="concept_inference",
+        group=None,
+        config={"classifier_spec": str(classifier_spec), "n_documents": len(batch)},
     )
 
     # Test partial success
@@ -2731,3 +2758,594 @@ async def test_inference_with_mixed_cpu_and_gpu_specs(
     )
 
     assert inference_result == set(input_doc_ids)
+
+
+def _energy_record(
+    classifier_spec: str,
+    local_kwh: float = 0.0,
+    n_documents: int = 0,
+    n_passages: int = 0,
+    flow_run_id: str = "run-1",
+    attempt: int = 1,
+) -> dict:
+    """An energy record shaped like the ones write_inference_energy_record stores"""
+    return {
+        "inference_group": "test-group",
+        "classifier_spec": classifier_spec,
+        "flow_run_id": flow_run_id,
+        "attempt": attempt,
+        "n_documents": n_documents,
+        "n_passages": n_passages,
+        "energy": EnergyReport(local_kwh=local_kwh).to_dict(),
+    }
+
+
+def test_sum_energy_by_classifier_sums_per_classifier_including_retries():
+    records = [
+        # Classifier A: one batch, retried
+        _energy_record("Q1:aaaa2222:v1", 1.0, 10, 100, "run-a", attempt=1),
+        _energy_record("Q1:aaaa2222:v1", 2.0, 10, 100, "run-a", attempt=2),
+        _energy_record("Q2:bbbb3333:v1", 0.5, 5, 40, "run-b"),
+    ]
+
+    totals = sum_energy_by_classifier(records)
+
+    assert set(totals) == {"Q1:aaaa2222:v1", "Q2:bbbb3333:v1"}
+
+    a = totals["Q1:aaaa2222:v1"]
+    assert a.report.local_kwh == pytest.approx(3.0)
+    assert a.n_documents == 20
+    assert a.n_passages == 200
+    assert a.n_attempts == 2
+
+    b = totals["Q2:bbbb3333:v1"]
+    assert b.report.local_kwh == pytest.approx(0.5)
+    assert b.n_documents == 5
+    assert b.n_passages == 40
+    assert b.n_attempts == 1
+
+
+def test_sum_energy_by_classifier_with_no_records():
+    assert sum_energy_by_classifier([]) == {}
+
+
+def test_sum_energy_by_classifier_handles_incomplete_records():
+    records = [
+        # Skipped: no classifier_spec
+        {"flow_run_id": "run-x", "energy": EnergyReport(local_kwh=9.0).to_dict()},
+        # Counted as an attempt with zero usage
+        {"classifier_spec": "Q1:aaaa2222:v1"},
+    ]
+
+    totals = sum_energy_by_classifier(records)
+
+    assert set(totals) == {"Q1:aaaa2222:v1"}
+    assert totals["Q1:aaaa2222:v1"] == ClassifierEnergy(n_attempts=1)
+
+
+def _mock_flow_run_context(run_count: int = 1) -> MagicMock:
+    """A Prefect run context for a batch flow run on its `run_count`th attempt"""
+    flow_run = FlowRun(
+        id=uuid.UUID("0199bef8-7e41-7afc-9b4c-d3abd406be84"),
+        flow_id=uuid.UUID("b213352f-3214-48e3-8f5d-ec19959cb28e"),
+        name="test-batch-flow-run",
+        state=Running(),
+        run_count=run_count,
+    )
+    mock_context = MagicMock(spec=FlowRunContext)
+    mock_context.flow_run = flow_run
+    return mock_context
+
+
+@pytest.mark.asyncio
+async def test_write_inference_energy_record(
+    test_config, mock_async_bucket, mock_s3_async_client
+):
+    classifier_spec = ClassifierSpec(
+        concept_id=ConceptID("xyz78abc"),
+        wikibase_id=WikibaseID("Q788"),
+        classifier_id="abcd2345",
+        wandb_registry_version="v1",
+    )
+
+    # A retry
+    with patch(
+        "flows.inference.get_run_context",
+        return_value=_mock_flow_run_context(run_count=2),
+    ):
+        await write_inference_energy_record(
+            config=test_config,
+            inference_group="test-group",
+            classifier_spec=classifier_spec,
+            energy=FAKE_ENERGY,
+            n_documents=3,
+            n_passages=42,
+        )
+
+    key = (
+        f"{INFERENCE_ENERGY_PREFIX}test-group/"
+        "0199bef8-7e41-7afc-9b4c-d3abd406be84-2.json"
+    )
+    response = await mock_s3_async_client.get_object(Bucket=mock_async_bucket, Key=key)
+    record = json.loads(await response["Body"].read())
+
+    assert record["inference_group"] == "test-group"
+    assert record["classifier_spec"] == str(classifier_spec)
+    assert record["wikibase_id"] == "Q788"
+    assert record["flow_run_id"] == "0199bef8-7e41-7afc-9b4c-d3abd406be84"
+    assert record["attempt"] == 2
+    assert record["n_documents"] == 3
+    assert record["n_passages"] == 42
+    assert EnergyReport.from_dict(record["energy"]) == FAKE_ENERGY
+
+
+@pytest.mark.asyncio
+async def test_write_inference_energy_record_skips_without_inference_group(
+    test_config, mock_async_bucket, mock_s3_async_client
+):
+    classifier_spec = ClassifierSpec(
+        concept_id=ConceptID("xyz78abc"),
+        wikibase_id=WikibaseID("Q788"),
+        classifier_id="abcd2345",
+        wandb_registry_version="v1",
+    )
+
+    await write_inference_energy_record(
+        config=test_config,
+        inference_group=None,
+        classifier_spec=classifier_spec,
+        energy=FAKE_ENERGY,
+        n_documents=3,
+        n_passages=42,
+    )
+
+    response = await mock_s3_async_client.list_objects_v2(
+        Bucket=mock_async_bucket, Prefix=INFERENCE_ENERGY_PREFIX
+    )
+    assert "Contents" not in response
+
+
+@pytest.mark.asyncio
+async def test_read_inference_energy_records(
+    test_config, mock_async_bucket, mock_s3_async_client
+):
+    async def put(key: str, body: str) -> None:
+        await mock_s3_async_client.put_object(
+            Bucket=mock_async_bucket, Key=f"{INFERENCE_ENERGY_PREFIX}{key}", Body=body
+        )
+
+    record_1 = _energy_record("Q1:aaaa2222:v1", 1.0, flow_run_id="run-1")
+    record_2 = _energy_record("Q1:aaaa2222:v1", 2.0, flow_run_id="run-1", attempt=2)
+    await put("test-group/run-1-1.json", json.dumps(record_1))
+    await put("test-group/run-1-2.json", json.dumps(record_2))
+    # Unreadable, so skipped
+    await put("test-group/run-2-1.json", "not json")
+    # Same prefix but a different group, so excluded
+    await put("test-group-2/run-3-1.json", json.dumps(_energy_record("Q1:aaaa2222:v1")))
+
+    records = await read_inference_energy_records(test_config, "test-group")
+
+    assert sorted(records, key=lambda r: r["attempt"]) == [record_1, record_2]
+
+
+@pytest.mark.asyncio
+async def test_read_inference_energy_records_with_none_written(
+    test_config, mock_async_bucket
+):
+    assert await read_inference_energy_records(test_config, "test-group") == []
+
+
+def _energy_classifier_specs() -> list[ClassifierSpec]:
+    return [
+        ClassifierSpec(
+            concept_id=ConceptID("aaaa2222"),
+            wikibase_id=WikibaseID(f"Q{i}"),
+            classifier_id=classifier_id,
+            wandb_registry_version="v1",
+        )
+        for i, classifier_id in [(1, "aaaa2222"), (2, "bbbb3333"), (3, "cccc4444")]
+    ]
+
+
+def _summary_of(run: MagicMock) -> dict:
+    """Merge everything written to a mocked W&B run's summary"""
+    summary: dict = {}
+    for call in run.summary.update.call_args_list:
+        summary.update(call.args[0])
+    return summary
+
+
+def test_log_classifier_energy_to_wandb(test_config):
+    spec_1, spec_2, spec_3 = _energy_classifier_specs()
+    classifier_energies = {
+        str(spec_1): ClassifierEnergy(
+            report=FAKE_ENERGY, n_documents=20, n_passages=200, n_attempts=3
+        ),
+        # spec_3 has no records, e.g. its container was killed
+    }
+    batches_dispatched = {spec_1: 2, spec_2: 0, spec_3: 1}
+
+    with patch("flows.inference.wandb") as mock_wandb:
+        run_1, run_3 = MagicMock(), MagicMock()
+        mock_wandb.init.side_effect = [run_1, run_3]
+
+        log_classifier_energy_to_wandb(
+            config=test_config,
+            inference_group="test-group",
+            classifier_specs=[spec_1, spec_2, spec_3],
+            classifier_energies=classifier_energies,
+            batches_dispatched=batches_dispatched,
+        )
+
+    mock_wandb.login.assert_called_once_with(
+        key=test_config.wandb_api_key.get_secret_value()
+    )
+    # spec_2 had no batches (all cached), so has no run
+    assert mock_wandb.init.call_count == 2
+    assert [c.kwargs["project"] for c in mock_wandb.init.call_args_list] == [
+        "Q1",
+        "Q3",
+    ]
+    for init_call in mock_wandb.init.call_args_list:
+        assert init_call.kwargs["entity"] == test_config.wandb_entity
+        assert init_call.kwargs["job_type"] == "concept_inference_energy"
+        assert init_call.kwargs["group"] == "test-group"
+
+    summary_1 = _summary_of(run_1)
+    assert summary_1["energy/inference/local_kwh"] == FAKE_ENERGY.local_kwh
+    assert summary_1["energy/inference/total_kwh_per_passage"] == pytest.approx(
+        FAKE_ENERGY.total_kwh / 200
+    )
+    assert summary_1["n_documents"] == 20
+    assert summary_1["n_passages"] == 200
+    assert summary_1["n_batches_dispatched"] == 2
+    assert summary_1["n_batch_attempts_reported"] == 3
+
+    # No records, so zero energy is logged
+    summary_3 = _summary_of(run_3)
+    assert summary_3["energy/inference/total_kwh"] == 0
+    assert summary_3["n_batches_dispatched"] == 1
+    assert summary_3["n_batch_attempts_reported"] == 0
+
+    run_1.finish.assert_called_once()
+    run_3.finish.assert_called_once()
+
+
+def test_log_classifier_energy_to_wandb_without_api_key(test_config):
+    spec_1, _, _ = _energy_classifier_specs()
+    test_config.wandb_api_key = None
+
+    with patch("flows.inference.wandb") as mock_wandb:
+        log_classifier_energy_to_wandb(
+            config=test_config,
+            inference_group="test-group",
+            classifier_specs=[spec_1],
+            classifier_energies={},
+            batches_dispatched={spec_1: 1},
+        )
+
+    mock_wandb.login.assert_not_called()
+    mock_wandb.init.assert_not_called()
+
+
+def test_log_classifier_energy_to_wandb_continues_after_a_failure(test_config):
+    spec_1, _, spec_3 = _energy_classifier_specs()
+
+    with patch("flows.inference.wandb") as mock_wandb:
+        run_3 = MagicMock()
+        mock_wandb.init.side_effect = [Exception("W&B is down"), run_3]
+
+        log_classifier_energy_to_wandb(
+            config=test_config,
+            inference_group="test-group",
+            classifier_specs=[spec_1, spec_3],
+            classifier_energies={},
+            batches_dispatched={spec_1: 1, spec_3: 1},
+        )
+
+    assert mock_wandb.init.call_count == 2
+    run_3.finish.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_roll_up_inference_energy(test_config):
+    spec_1, _, spec_3 = _energy_classifier_specs()
+    records = [
+        _energy_record(str(spec_1), 1.0, flow_run_id="run-1"),
+        _energy_record(str(spec_1), 2.0, flow_run_id="run-1", attempt=2),
+        _energy_record(str(spec_3), 0.5, flow_run_id="run-2"),
+    ]
+    batches_dispatched = {spec_1: 1, spec_3: 1}
+
+    with (
+        patch(
+            "flows.inference.read_inference_energy_records",
+            new=AsyncMock(return_value=records),
+        ) as mock_read,
+        patch("flows.inference.log_classifier_energy_to_wandb") as mock_log_to_wandb,
+    ):
+        energy_total = await roll_up_inference_energy(
+            config=test_config,
+            inference_group="test-group",
+            classifier_specs=[spec_1, spec_3],
+            batches_dispatched=batches_dispatched,
+        )
+
+    mock_read.assert_awaited_once_with(test_config, "test-group")
+
+    assert energy_total is not None
+    assert energy_total.local_kwh == pytest.approx(3.5)
+
+    mock_log_to_wandb.assert_called_once()
+    classifier_energies = mock_log_to_wandb.call_args.args[3]
+    assert classifier_energies[str(spec_1)].report.local_kwh == pytest.approx(3.0)
+    assert classifier_energies[str(spec_1)].n_attempts == 2
+    assert classifier_energies[str(spec_3)].report.local_kwh == pytest.approx(0.5)
+
+
+@pytest.mark.asyncio
+async def test_roll_up_inference_energy_returns_none_on_failure(test_config):
+    """Energy bookkeeping must never fail the inference run"""
+    spec_1, _, _ = _energy_classifier_specs()
+
+    with (
+        patch(
+            "flows.inference.read_inference_energy_records",
+            new=AsyncMock(side_effect=Exception("S3 is down")),
+        ),
+        patch("flows.inference.log_classifier_energy_to_wandb") as mock_log_to_wandb,
+    ):
+        energy_total = await roll_up_inference_energy(
+            config=test_config,
+            inference_group="test-group",
+            classifier_specs=[spec_1],
+            batches_dispatched={spec_1: 1},
+        )
+
+    assert energy_total is None
+    mock_log_to_wandb.assert_not_called()
+
+
+async def _read_energy_records_in_bucket(
+    mock_s3_async_client, bucket: str, inference_group: str
+) -> list[dict]:
+    """A group's energy records, oldest attempt first"""
+    response = await mock_s3_async_client.list_objects_v2(
+        Bucket=bucket, Prefix=f"{INFERENCE_ENERGY_PREFIX}{inference_group}/"
+    )
+    records = []
+    for obj in response.get("Contents", []):
+        body = await mock_s3_async_client.get_object(Bucket=bucket, Key=obj["Key"])
+        records.append(json.loads(await body["Body"].read()))
+    return sorted(records, key=lambda r: r["attempt"])
+
+
+@pytest.mark.asyncio
+async def test_inference_batch_of_documents_cpu_tracks_energy(
+    test_config,
+    mock_classifiers_dir,
+    mock_wandb,
+    mock_s3_async_client,
+    mock_async_bucket_documents,
+    mock_prefect_s3_block,
+):
+    mock_wandb_init, mock_run, _ = mock_wandb
+    test_config.local_classifier_dir = mock_classifiers_dir
+
+    batch = [DocumentStem(Path(mock_async_bucket_documents[0]).stem)]
+    classifier_spec = ClassifierSpec(
+        wikibase_id=WikibaseID("Q788"),
+        classifier_id="6vxrmcuf",
+        wandb_registry_version="v7",
+    )
+    config_json = JsonDict(
+        {
+            "cache_bucket": test_config.cache_bucket,
+            "wandb_model_registry": test_config.wandb_model_registry,
+            "wandb_entity": test_config.wandb_entity,
+            "aws_env": test_config.aws_env.value,
+            "local_classifier_dir": str(test_config.local_classifier_dir),
+        }
+    )
+
+    inference_batch_of_documents_cpu.flow_run_name = "test-batch-tracks-energy"
+    with patch(
+        "flows.inference.get_aws_ssm_param", return_value="retrieved-wandb-api-key"
+    ):
+        result = await inference_batch_of_documents_cpu(
+            batch=batch,
+            config_json=config_json,
+            classifier_spec_json=JsonDict(classifier_spec.model_dump()),
+            inference_group="test-group",
+        )
+
+    assert isinstance(result, BatchInferenceResult)
+    assert mock_wandb_init.call_args.kwargs["group"] == "test-group"
+
+    summary = _summary_of(mock_run)
+    assert summary["energy/inference/local_kwh"] == FAKE_ENERGY.local_kwh
+    assert "energy/inference/total_kwh_per_passage" in summary
+    mock_run.finish.assert_called_once()
+
+    records = await _read_energy_records_in_bucket(
+        mock_s3_async_client, test_config.cache_bucket, "test-group"
+    )
+    assert len(records) == 1
+    record = records[0]
+    assert record["classifier_spec"] == str(classifier_spec)
+    assert record["attempt"] == 1
+    assert record["n_documents"] == 1
+    assert record["n_passages"] > 0
+    assert EnergyReport.from_dict(record["energy"]) == FAKE_ENERGY
+
+
+@pytest.mark.asyncio
+async def test_inference_batch_of_documents_cpu_tracks_energy_of_failed_attempts(
+    test_config,
+    mock_classifiers_dir,
+    mock_wandb,
+    mock_async_bucket,
+    mock_s3_async_client,
+    mock_prefect_s3_block,
+):
+    """Failed attempts still used energy, so each writes a record"""
+    _, mock_run, _ = mock_wandb
+    test_config.local_classifier_dir = mock_classifiers_dir
+
+    # Non-existent documents, so every attempt fails
+    batch = [DocumentStem("NonExistent.doc.1"), DocumentStem("AnotherMissing.doc.2")]
+    classifier_spec = ClassifierSpec(
+        wikibase_id=WikibaseID("Q788"),
+        classifier_id="aaaa2222",
+        wandb_registry_version="v8",
+    )
+    config_json = JsonDict(
+        {
+            "cache_bucket": test_config.cache_bucket,
+            "wandb_model_registry": test_config.wandb_model_registry,
+            "wandb_entity": test_config.wandb_entity,
+            "aws_env": test_config.aws_env.value,
+            "local_classifier_dir": str(test_config.local_classifier_dir),
+        }
+    )
+
+    inference_batch_of_documents_cpu.flow_run_name = "test-batch-energy-failures"
+    inference_batch_of_documents_cpu.retry_delay_seconds = 0
+    with (
+        patch(
+            "flows.inference.get_aws_ssm_param",
+            return_value="retrieved-wandb-api-key",
+        ),
+        pytest.raises(Fault),
+    ):
+        await inference_batch_of_documents_cpu(
+            batch=batch,
+            config_json=config_json,
+            classifier_spec_json=JsonDict(classifier_spec.model_dump()),
+            inference_group="test-group",
+        )
+
+    # One record per attempt
+    records = await _read_energy_records_in_bucket(
+        mock_s3_async_client, test_config.cache_bucket, "test-group"
+    )
+    assert [r["attempt"] for r in records] == list(
+        range(1, 1 + INFERENCE_BATCH_RETRIES + 1)
+    )
+    for record in records:
+        assert record["n_documents"] == 2
+        assert record["n_passages"] == 0
+        assert EnergyReport.from_dict(record["energy"]) == FAKE_ENERGY
+
+    assert mock_run.finish.call_count == 1 + INFERENCE_BATCH_RETRIES
+
+
+@pytest.mark.asyncio
+async def test_inference_batch_of_documents_cpu_survives_energy_logging_failure(
+    test_config,
+    mock_classifiers_dir,
+    mock_wandb,
+    mock_s3_async_client,
+    mock_async_bucket_documents,
+    mock_prefect_s3_block,
+):
+    """A W&B error while logging energy must not fail the batch"""
+    _, mock_run, _ = mock_wandb
+    mock_run.summary.update.side_effect = Exception("W&B is down")
+    test_config.local_classifier_dir = mock_classifiers_dir
+
+    batch = [DocumentStem(Path(mock_async_bucket_documents[0]).stem)]
+    classifier_spec = ClassifierSpec(
+        wikibase_id=WikibaseID("Q788"),
+        classifier_id="6vxrmcuf",
+        wandb_registry_version="v7",
+    )
+    config_json = JsonDict(
+        {
+            "cache_bucket": test_config.cache_bucket,
+            "wandb_model_registry": test_config.wandb_model_registry,
+            "wandb_entity": test_config.wandb_entity,
+            "aws_env": test_config.aws_env.value,
+            "local_classifier_dir": str(test_config.local_classifier_dir),
+        }
+    )
+
+    inference_batch_of_documents_cpu.flow_run_name = "test-batch-energy-log-fails"
+    with patch(
+        "flows.inference.get_aws_ssm_param", return_value="retrieved-wandb-api-key"
+    ):
+        result = await inference_batch_of_documents_cpu(
+            batch=batch,
+            config_json=config_json,
+            classifier_spec_json=JsonDict(classifier_spec.model_dump()),
+            inference_group="test-group",
+        )
+
+    assert isinstance(result, BatchInferenceResult)
+    assert not result.failed
+
+    # The energy record and labels are still stored
+    records = await _read_energy_records_in_bucket(
+        mock_s3_async_client, test_config.cache_bucket, "test-group"
+    )
+    assert len(records) == 1
+    labels_key = f"{test_config.inference_document_target_prefix}{classifier_spec.wikibase_id}/{classifier_spec.classifier_id}/{batch[0]}.json"
+    response = await mock_s3_async_client.head_object(
+        Bucket=test_config.cache_bucket, Key=labels_key
+    )
+    assert response["ContentLength"] > 0
+
+
+@pytest.mark.asyncio
+async def test_inference_batch_of_documents_cpu_counts_passages_of_failed_documents(
+    test_config,
+    mock_classifiers_dir,
+    mock_wandb,
+    mock_s3_async_client,
+    mock_async_bucket_documents,
+    mock_prefect_s3_block,
+):
+    """Documents that fail after prediction still count, as their energy was used"""
+    test_config.local_classifier_dir = mock_classifiers_dir
+
+    batch = [DocumentStem(Path(mock_async_bucket_documents[0]).stem)]
+    classifier_spec = ClassifierSpec(
+        wikibase_id=WikibaseID("Q788"),
+        classifier_id="6vxrmcuf",
+        wandb_registry_version="v7",
+    )
+    config_json = JsonDict(
+        {
+            "cache_bucket": test_config.cache_bucket,
+            "wandb_model_registry": test_config.wandb_model_registry,
+            "wandb_entity": test_config.wandb_entity,
+            "aws_env": test_config.aws_env.value,
+            "local_classifier_dir": str(test_config.local_classifier_dir),
+        }
+    )
+
+    inference_batch_of_documents_cpu.flow_run_name = "test-batch-energy-failed-docs"
+    inference_batch_of_documents_cpu.retry_delay_seconds = 0
+    with (
+        patch(
+            "flows.inference.get_aws_ssm_param",
+            return_value="retrieved-wandb-api-key",
+        ),
+        patch(
+            "flows.inference._validate_spans",
+            side_effect=ValueError("invalid spans"),
+        ),
+        pytest.raises(Fault),
+    ):
+        await inference_batch_of_documents_cpu(
+            batch=batch,
+            config_json=config_json,
+            classifier_spec_json=JsonDict(classifier_spec.model_dump()),
+            inference_group="test-group",
+        )
+
+    records = await _read_energy_records_in_bucket(
+        mock_s3_async_client, test_config.cache_bucket, "test-group"
+    )
+    assert records
+    assert all(r["n_passages"] > 0 for r in records)
