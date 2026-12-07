@@ -1,9 +1,7 @@
 r"""
-Benchmark several LLMs on custom-classifier YAML configs against gold passages.
+Benchmark several LLMs on concepts against gold passages.
 
-For every config it builds one LLMClassifier per model, using that config's own system
-prompt, labelling guidelines and related definitions, with only ``model_name`` swapped.
-The config's own model is always included as the baseline. Each classifier is evaluated
+Every classifier uses the same prompt, with only model_name swapped. The first model is the baseline. Each classifier is evaluated
 against the concept's human-labelled passages in Argilla, and results are appended to a
 CSV as they land, so an interrupted run resumes by skipping finished (concept, model)
 pairs.
@@ -25,8 +23,8 @@ Only precision, recall and F1 are reported, at passage level and span level (0.5
 Example::
 
     uv run python -m scripts.benchmarks.llm_model_sweep \
-        --configs scripts/custom_concept_training/configs/q32.yaml \
-        --models openrouter:z-ai/glm-5.3,openrouter:anthropic/claude-opus-5.5
+        --concepts Q32,Q911 \
+        --models openrouter:google/gemini-3.1-pro-preview,openrouter:z-ai/glm-5.3
 """
 
 import asyncio
@@ -46,7 +44,7 @@ from rich.table import Table
 from knowledge_graph.classifier.large_language_model import LLMClassifier
 from knowledge_graph.cloud import AwsEnv, get_aws_ssm_param
 from knowledge_graph.concept import Concept
-from knowledge_graph.custom_classifier_config import CustomClassifierConfig
+from knowledge_graph.identifiers import WikibaseID
 from knowledge_graph.labelled_passage import LabelledPassage
 from knowledge_graph.openrouter_pricing import get_openrouter_pricing
 from knowledge_graph.operations.evaluate import (
@@ -54,16 +52,12 @@ from knowledge_graph.operations.evaluate import (
     evaluate_classifier,
 )
 from knowledge_graph.operations.get_concept import get_concept_async
-from knowledge_graph.wikibase import WikibaseSession
 
 console = Console()
 
-DEFAULT_CONFIGS = [
-    Path(f"scripts/custom_concept_training/configs/{name}.yaml")
-    for name in ["q32", "q911", "q912", "q1829"]
-]
+DEFAULT_CONCEPTS = ["Q32", "Q911", "Q912", "Q1829"]
 DEFAULT_MODELS = [
-    "openrouter:moonshotai/kimi-k3",
+    "openrouter:google/gemini-3.1-pro-preview,openrouter:moonshotai/kimi-k3",
     "openrouter:deepseek/deepseek-v4-pro-0813",
     "openrouter:anthropic/claude-opus-5.5",
 ]
@@ -310,40 +304,24 @@ def print_summary(rows: list[dict[str, Any]], skipped: list[tuple[str, str]]) ->
 
 
 async def run_sweep(
-    configs: list[Path], models: list[str], output_path: Path
+    concepts: list[str], models: list[str], output_path: Path
 ) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
-    """Evaluate every model for every config, writing results out as they land."""
+    """Evaluate every model for every concept, writing results out as they land."""
     writer = ResultWriter(output_path)
     done = writer.done()
     skipped: list[tuple[str, str]] = []
-    session = WikibaseSession()
+    baseline = models[0]
 
-    for index, config_path in enumerate(configs, start=1):
-        cfg = CustomClassifierConfig.from_yaml(config_path)
-        wikibase_id = str(cfg.wikibase_id)
-        console.rule(f"[{index}/{len(configs)}] {wikibase_id} ({config_path.name})")
+    for index, wikibase_id in enumerate(concepts, start=1):
+        console.rule(f"[{index}/{len(concepts)}] {wikibase_id}")
 
-        if cfg.llm is None:
-            skipped.append((wikibase_id, "config has no 'llm' section"))
-            continue
-
-        definitions = {
-            wid: ((await session.get_concept_async(wid)).definition or "")
-            for wid in set(cfg.llm.related_definitions)
-        }
-        base_kwargs = cfg.llm.to_classifier_kwargs(definitions=definitions)
-
-        concept = await get_concept_async(cfg.wikibase_id)
-        # Applied the same way run_training does, so the prompt matches training
-        for key, value in cfg.concept_overrides.as_overrides().items():
-            setattr(concept, key, value)
+        concept = await get_concept_async(WikibaseID(wikibase_id))
         if not concept.labelled_passages:
             skipped.append((wikibase_id, "no labelled passages"))
             continue
+        base_kwargs: dict[str, Any] = {}
 
-        # The config's own model goes first, as the baseline
-        baseline = cfg.llm.model_name
-        for model_name in [baseline] + [m for m in models if m != baseline]:
+        for model_name in models:
             if (wikibase_id, model_name) in done:
                 console.log(f"Already done: {model_name}")
                 continue
@@ -391,15 +369,14 @@ def split_list(value: str) -> list[str]:
 
 @app.command()
 def main(
-    configs: Annotated[
+    concepts: Annotated[
         str | None,
-        typer.Option(help="Comma-separated custom-classifier YAML config paths"),
+        typer.Option(help="Comma-separated Wikibase IDs"),
     ] = None,
     models: Annotated[
         str | None,
         typer.Option(
-            help="Comma-separated pydantic-ai model names to compare against each "
-            "config's own model"
+            help="Comma-separated pydantic-ai model names. The first is the baseline."
         ),
     ] = None,
     output_dir: Annotated[
@@ -409,10 +386,8 @@ def main(
         AwsEnv, typer.Option(help="AWS environment to fetch the OpenRouter key from")
     ] = AwsEnv.production,
 ):
-    """Benchmark several LLMs on custom-classifier YAML configs."""
-    config_paths = (
-        [Path(p) for p in split_list(configs)] if configs else DEFAULT_CONFIGS
-    )
+    """Benchmark several LLMs on concepts."""
+    concept_ids = split_list(concepts) if concepts else DEFAULT_CONCEPTS
     model_names = split_list(models) if models else DEFAULT_MODELS
 
     console.log("Fetching OpenRouter API key from SSM")
@@ -421,12 +396,9 @@ def main(
     )
 
     output_path = output_dir / "results.csv"
-    console.log(
-        f"Benchmarking {len(model_names)} models (+ each config's baseline) across "
-        f"{len(config_paths)} configs into {output_path}"
-    )
+    console.log(f"{len(model_names)} models across {len(concept_ids)} concepts")
 
-    rows, skipped = asyncio.run(run_sweep(config_paths, model_names, output_path))
+    rows, skipped = asyncio.run(run_sweep(concept_ids, model_names, output_path))
 
     console.print()
     print_summary(rows, skipped)
