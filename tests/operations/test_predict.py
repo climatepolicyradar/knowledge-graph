@@ -1,9 +1,10 @@
-from contextlib import nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from unittest.mock import MagicMock, Mock, patch
 
 import pandas as pd
 import pytest
 
+from knowledge_graph.energy import EnergyReport
 from knowledge_graph.identifiers import WikibaseID
 from knowledge_graph.labelled_passage import LabelledPassage
 from knowledge_graph.operations.predict import (
@@ -384,3 +385,157 @@ def test_load_passages_falls_back_to_local_without_credentials(
     load_passages_from_snowflake(["doc0"])
 
     assert mock_connect.call_args.kwargs.get("connection_name") == "local_dev"
+
+
+@pytest.fixture(autouse=True)
+def mock_predict_energy():
+    """Replace CodeCarbon with a mock report, to check what it's logged with"""
+    report = Mock(spec=EnergyReport)
+
+    @contextmanager
+    def _fake_tracker():
+        yield report
+
+    with patch(
+        "knowledge_graph.operations.predict.track_compute_energy_usage", _fake_tracker
+    ):
+        yield report
+
+
+def _predict_patches(tmp_path, label_side_effect=_label_passthrough):
+    """Patches for running run_prediction without W&B tracking"""
+    return (
+        patch(
+            "knowledge_graph.operations.predict.wandb.init", return_value=nullcontext()
+        ),
+        patch("knowledge_graph.operations.predict.wandb.Api"),
+        patch("knowledge_graph.operations.predict.get_s3_client"),
+        patch(
+            "knowledge_graph.operations.predict.load_classifier_from_wandb",
+            return_value=_make_mock_classifier(),
+        ),
+        patch(
+            "knowledge_graph.operations.predict.label_passages_with_classifier",
+            side_effect=label_side_effect,
+        ),
+        patch("knowledge_graph.operations.predict.predictions_dir", tmp_path),
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_prediction_logs_energy(tmp_path, mock_predict_energy):
+    passages = [_passage(f"text {i}") for i in range(5)]
+
+    with ExitStack() as stack:
+        for p in _predict_patches(tmp_path):
+            stack.enter_context(p)
+        await run_prediction(
+            wikibase_id=WikibaseID("Q787"),
+            classifier_wandb_path="climatepolicyradar/Q787/abc123:v0",
+            input_passages=passages,
+            track_and_upload=False,
+            batch_size=2,
+        )
+
+    mock_predict_energy.log.assert_called_once_with(None, phase="predict", n_passages=5)
+
+
+@pytest.mark.asyncio
+async def test_run_prediction_logs_energy_to_wandb_run(tmp_path, mock_predict_energy):
+    passages = [_passage(f"text {i}") for i in range(3)]
+    mock_run = MagicMock()
+    mock_run.name = "test-run"
+
+    with ExitStack() as stack:
+        for p in _predict_patches(tmp_path):
+            stack.enter_context(p)
+        mock_init = stack.enter_context(
+            patch("knowledge_graph.operations.predict.wandb.init")
+        )
+        mock_init.return_value.__enter__.return_value = mock_run
+        stack.enter_context(
+            patch(
+                "knowledge_graph.operations.predict.log_labelled_passages_artifact_to_wandb_run"
+            )
+        )
+        stack.enter_context(
+            patch(
+                "knowledge_graph.operations.predict.log_labelled_passages_table_to_wandb_run"
+            )
+        )
+        await run_prediction(
+            wikibase_id=WikibaseID("Q787"),
+            classifier_wandb_path="climatepolicyradar/Q787/abc123:v0",
+            input_passages=passages,
+            track_and_upload=True,
+            exclude_training_data=False,
+        )
+
+    mock_predict_energy.log.assert_called_once_with(
+        mock_run, phase="predict", n_passages=3
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_prediction_logs_energy_when_prediction_fails(
+    tmp_path, mock_predict_energy
+):
+    """Only finished batches count towards n_passages"""
+    passages = [_passage(f"text {i}") for i in range(5)]
+    calls = 0
+
+    def fail_on_second_batch(**kw):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("classifier broke")
+        return list(kw["labelled_passages"])
+
+    with ExitStack() as stack:
+        for p in _predict_patches(tmp_path, label_side_effect=fail_on_second_batch):
+            stack.enter_context(p)
+        with pytest.raises(RuntimeError, match="classifier broke"):
+            await run_prediction(
+                wikibase_id=WikibaseID("Q787"),
+                classifier_wandb_path="climatepolicyradar/Q787/abc123:v0",
+                input_passages=passages,
+                track_and_upload=False,
+                batch_size=2,
+            )
+
+    mock_predict_energy.log.assert_called_once_with(None, phase="predict", n_passages=2)
+
+
+@pytest.mark.asyncio
+async def test_run_prediction_logs_energy_when_upload_fails(
+    tmp_path, mock_predict_energy
+):
+    passages = [_passage(f"text {i}") for i in range(3)]
+    mock_run = MagicMock()
+    mock_run.name = "test-run"
+
+    with ExitStack() as stack:
+        for p in _predict_patches(tmp_path):
+            stack.enter_context(p)
+        mock_init = stack.enter_context(
+            patch("knowledge_graph.operations.predict.wandb.init")
+        )
+        mock_init.return_value.__enter__.return_value = mock_run
+        stack.enter_context(
+            patch(
+                "knowledge_graph.operations.predict.log_labelled_passages_artifact_to_wandb_run",
+                side_effect=RuntimeError("upload failed"),
+            )
+        )
+        with pytest.raises(RuntimeError, match="upload failed"):
+            await run_prediction(
+                wikibase_id=WikibaseID("Q787"),
+                classifier_wandb_path="climatepolicyradar/Q787/abc123:v0",
+                input_passages=passages,
+                track_and_upload=True,
+                exclude_training_data=False,
+            )
+
+    mock_predict_energy.log.assert_called_once_with(
+        mock_run, phase="predict", n_passages=3
+    )
