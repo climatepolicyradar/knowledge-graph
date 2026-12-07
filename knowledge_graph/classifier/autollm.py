@@ -11,6 +11,7 @@ from pydantic_ai import Agent
 from knowledge_graph.classifier.large_language_model import (
     LLMClassifier,
     LLMClassifierPrompt,
+    build_llm_classifier_prompt_async,
 )
 from knowledge_graph.energy import track_llm_energy_usage
 from knowledge_graph.identifiers import WikibaseID
@@ -20,6 +21,7 @@ from knowledge_graph.operations.evaluate import (
     evaluate_classifier,
 )
 from knowledge_graph.operations.get_concept import get_concept_async
+from knowledge_graph.wikibase import WikibaseSession
 
 DEFAULT_META_PROMPT = """
 You are an expert prompt engineer helping to improve a text classification system.
@@ -297,9 +299,14 @@ if __name__ == "__main__":
         )
     )
 
+    async def _build_prompt():
+        async with WikibaseSession() as wikibase:
+            return await build_llm_classifier_prompt_async(concept, wikibase)
+
     clf = AutoLLMClassifier(
         concept,
         model_name="openrouter:google/gemini-3-flash-preview",
+        system_prompt_template=asyncio.run(_build_prompt()),
     )
 
     clf.fit(

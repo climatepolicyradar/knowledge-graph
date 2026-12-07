@@ -10,7 +10,7 @@ Since 2024-12-05
 
 Label what would be most useful to the users of CPR’s tools, not what you expect a model can detect.
 
-Labels should be expert-level even if a classifier struggles to match them. “This classifier is not able to do X” is a ''useful'' outcome of the labelling process. For example, if you label the concept '''involving stakeholders''' in the sentence “The meaningful inclusion of stakeholders, including representation of organisations representing the views of youth, in this process is essential”, you might know that the classifier only picks up on “inclusion of stakeholders”, but the context directly following that is useful to an expert, so include it in the label.
+Labels should be expert-level, even if a classifier struggles to match them. For example, a classifier for '''involving stakeholders''' may not pick up on a phrase like "...special care should be taken to address interventions from constituency groups...", but an expert will know this implies stakeholder involvement, so you should label. This may mean a lower score for the classifier, but that is meaningful information - in this case, that the classifier sometimes misses jargon - and if we decide to try a more complex classifier later, we can re-use the labels to see what difference the new classifier makes.
 
 === Principle of liberality ===
 
@@ -50,7 +50,7 @@ Where a modifier slightly changes a term's meaning or specificity, e.g. '''reli
 
 Since 2024-08-01; updated 2026-11-26
 
-Label a term only when it is used in the context of the concept as defined in Concept Store (for LLM classifiers, the concept description provided) e.g. '''consulting''' only when in a '''professional services''' context. If the concept definition isn’t sufficiently clear to judge, don’t label.
+Label sub-concepts of a larger parent concept only if they match the intent of the parent concept, as described by the parent's definition and description. For example, '''professional services''' is a sub-concept of '''economic sector''' and includes consultants. Label "consulting" only if it is about an economic activity, as described by the parent definition. If the parent definition isn't sufficiently clear, don't label.
 
 Similarly, don't label a mention whose context is clearly outside the concept, e.g. label '''manure management''' as agriculture mitigation but not when it's clearly framed only as a source of emissions with no mitigation action. 
 

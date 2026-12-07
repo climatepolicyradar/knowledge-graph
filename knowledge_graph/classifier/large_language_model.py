@@ -2,7 +2,7 @@ import asyncio
 import json
 import random
 from abc import ABC, abstractmethod
-from typing import Annotated, Optional, Sequence
+from typing import TYPE_CHECKING, Annotated, Optional, Sequence
 
 import httpx
 import nest_asyncio
@@ -22,9 +22,12 @@ from knowledge_graph.classifier.classifier import (
 )
 from knowledge_graph.concept import Concept
 from knowledge_graph.energy import track_llm_energy_usage
-from knowledge_graph.identifiers import ClassifierID
+from knowledge_graph.identifiers import ClassifierID, Identifier
 from knowledge_graph.span import Span, SpanXMLConceptFormattingError
 from knowledge_graph.utils import get_logger
+
+if TYPE_CHECKING:
+    from knowledge_graph.wikibase import WikibaseSession
 
 
 class LLMResponse(BaseModel):
@@ -39,7 +42,9 @@ class LLMResponse(BaseModel):
     )
 
 
-DEFAULT_SYSTEM_PROMPT = """
+LABELLING_PRINCIPLES_PAGE = "Help:Labelling principles"
+
+PROMPT_PREAMBLE = """
 You are a specialist analyst, tasked with identifying mentions of concepts in policy documents.
 These documents are mostly drawn from a climate and development context.
 You will mark up references to concepts with XML tags.
@@ -49,18 +54,28 @@ First, carefully review the following description of the concept:
 <concept_description>
 {concept_description}
 </concept_description>
-
-Instructions:
-
-1. Read through the passage carefully, thinking about the concept and different ways it is used in documents, including acronyms, jargon and global differences.
-2. Identify any mentions of the concept, including direct references and indirect descriptions of the concept which match the definition.
-3. Surround each identified mention with <concept> tags.
-4. If the passage contains multiple instances, each one should be tagged separately.
-5. If the passage does not contain any instances, it should be reproduced exactly as given, without any additional tags.
-6. If the entire passage refers to the concept without specific mentions, the entire passage should be wrapped in a <concept> tag.
-7. The input text must be reproduced exactly, down to the last character, even if this means typos or other minor formatting issues, only adding concept tags.
-8. Double check that you have tagged all instances of the concept according to the provided definition, and that every tagged part contains enough information to show why this is relevant.
 """
+
+LABELLING_PRINCIPLES_INTRO = (
+    "Apply the following labelling principles. They are the same principles our "
+    "expert human labellers follow."
+)
+
+OUTPUT_FORMAT_INSTRUCTIONS = """
+Output format (required, so that your answer can be parsed):
+
+1. Surround each identified mention with <concept> tags.
+2. If the passage contains multiple instances, each one should be tagged separately.
+3. If the passage does not contain any instances, it should be reproduced exactly as given, without any additional tags.
+4. If the entire passage refers to the concept without specific mentions, the entire passage should be wrapped in a <concept> tag.
+5. The input text must be reproduced exactly, down to the last character, even if this means typos or other minor formatting issues, only adding concept tags.
+"""
+
+SCOPE_NOTES_INTRO = (
+    "Concept-specific rules (scope notes). INCLUDE: what counts as the concept. "
+    "EXCLUDE: what doesn't. NOTE: how to handle tricky cases. Where these differ from "
+    "the general labelling principles, follow these rules."
+)
 
 
 class LLMClassifierPrompt(BaseModel):
@@ -88,6 +103,15 @@ class LLMClassifierPrompt(BaseModel):
             )
         ),
     ] = None
+    principles_version: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Content hash of the labelling principles text this prompt was built "
+                "from (see labelling_principles_version)"
+            )
+        ),
+    ] = None
 
     @field_validator("system_prompt_template", mode="after")
     @classmethod
@@ -109,9 +133,61 @@ class LLMClassifierPrompt(BaseModel):
         return formatted
 
 
-DEFAULT_LLM_CLASSIFIER_PROMPT = LLMClassifierPrompt(
-    system_prompt_template=DEFAULT_SYSTEM_PROMPT
-)
+def _escape_braces(text: str) -> str:
+    """Escape braces so wiki text survives str.format() in LLMClassifierPrompt.format."""
+    return text.replace("{", "{{").replace("}", "}}")
+
+
+def labelling_principles_version(principles_text: str) -> Identifier:
+    """
+    Identify a version of the labelling principles by its content.
+
+    Generated from the rendered text the LLM sees, so the same text always gives the
+    same version and any edit that changes the prompt gives a new one.
+    """
+    return Identifier.generate(principles_text)
+
+
+def build_system_prompt_template(principles_pages: Sequence[str]) -> str:
+    """Combine the code-owned preamble and output rules with help page content (already fetched)."""
+    body = "\n\n".join(_escape_braces(page) for page in principles_pages)
+    return (
+        PROMPT_PREAMBLE
+        + f"\n{LABELLING_PRINCIPLES_INTRO}\n\n<labelling_principles>\n{body}\n</labelling_principles>\n"
+        + OUTPUT_FORMAT_INSTRUCTIONS
+    )
+
+
+def format_scope_notes(scope_notes: Sequence[str]) -> str | None:
+    """Render scope notes as the prompt's concept-specific guidelines, or None if there are none."""
+    if not scope_notes:
+        return None
+    return SCOPE_NOTES_INTRO + "\n\n" + "\n".join(f"- {note}" for note in scope_notes)
+
+
+async def build_llm_classifier_prompt_async(
+    concept: Concept,
+    wikibase: "WikibaseSession",
+    page_titles: Sequence[str] = (LABELLING_PRINCIPLES_PAGE,),
+) -> LLMClassifierPrompt:
+    """
+    Build an LLM classifier prompt from the concept store.
+
+    The concept-agnostic labelling principles come from the help pages, and the
+    concept-specific guidance comes from the concept's preferred scope notes. The role
+    preamble and the output-format rules stay in code, because the response parser
+    depends on them, but they are not useful for humans.
+
+    :param concept: the concept, fetched from Wikibase (so its scope notes are set)
+    :param wikibase: session used to fetch the help pages
+    :param page_titles: help pages to include, in order
+    """
+    pages = [await wikibase.get_help_page_text_async(t) for t in page_titles]
+    return LLMClassifierPrompt(
+        system_prompt_template=build_system_prompt_template(pages),
+        labelling_guidelines=format_scope_notes(concept.preferred_scope_notes),
+        principles_version=labelling_principles_version("\n\n".join(pages)),
+    )
 
 
 class BaseLLMClassifier(Classifier, ZeroShotClassifier, VariantEnabledClassifier, ABC):
@@ -131,12 +207,13 @@ class BaseLLMClassifier(Classifier, ZeroShotClassifier, VariantEnabledClassifier
                 description=("The name of the model to use"),
             ),
         ],
+        *,
         system_prompt_template: Annotated[
             LLMClassifierPrompt,
             Field(
                 description=("The system prompt template for the LLM"),
             ),
-        ] = DEFAULT_LLM_CLASSIFIER_PROMPT,
+        ],
         random_seed: Annotated[
             Optional[int],
             Field(
@@ -424,12 +501,16 @@ class LLMClassifier(BaseLLMClassifier):
                 ),
             ),
         ] = "openrouter:openai/gpt-5",
+        *,
         system_prompt_template: Annotated[
             LLMClassifierPrompt,
             Field(
-                description=("The system prompt template for the LLM"),
+                description=(
+                    "The system prompt template for the LLM. Build it from the concept "
+                    "store with build_llm_classifier_prompt_async"
+                ),
             ),
-        ] = DEFAULT_LLM_CLASSIFIER_PROMPT,
+        ],
         random_seed: Annotated[
             int,
             Field(
@@ -499,12 +580,16 @@ class LocalLLMClassifier(BaseLLMClassifier):
                 ),
             ),
         ] = "gemma3n:e4b",
+        *,
         system_prompt_template: Annotated[
             LLMClassifierPrompt,
             Field(
-                description=("The system prompt template for the LLM"),
+                description=(
+                    "The system prompt template for the LLM. Build it from the concept "
+                    "store with build_llm_classifier_prompt_async"
+                ),
             ),
-        ] = DEFAULT_LLM_CLASSIFIER_PROMPT,
+        ],
         random_seed: Annotated[
             int,
             Field(

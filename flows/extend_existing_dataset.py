@@ -7,6 +7,9 @@ from pydantic import Field
 
 from flows.config import Config
 from flows.sample import sample
+from knowledge_graph.classifier.large_language_model import (
+    build_llm_classifier_prompt_async,
+)
 from knowledge_graph.cloud import AwsEnv
 from knowledge_graph.identifiers import WikibaseID
 from knowledge_graph.labelling import (
@@ -196,8 +199,9 @@ async def extend_existing_dataset(
             url=config.wikibase_url,
         )
         concept = await wikibase.get_concept_async(wikibase_id)
+        prompt = await build_llm_classifier_prompt_async(concept, wikibase)
         suggestion_model = create_llm_ensemble_for_prelabelling_validation_dataset(
-            concept
+            concept, system_prompt_template=prompt
         )
 
     added = run_extend_dataset(
