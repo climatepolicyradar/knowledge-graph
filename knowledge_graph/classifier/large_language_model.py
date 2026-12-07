@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import json
 import random
 from abc import ABC, abstractmethod
@@ -23,7 +22,7 @@ from knowledge_graph.classifier.classifier import (
 )
 from knowledge_graph.concept import Concept
 from knowledge_graph.energy import track_llm_energy_usage
-from knowledge_graph.identifiers import ClassifierID
+from knowledge_graph.identifiers import ClassifierID, Identifier
 from knowledge_graph.span import Span, SpanXMLConceptFormattingError
 from knowledge_graph.utils import get_logger
 
@@ -139,14 +138,14 @@ def _escape_braces(text: str) -> str:
     return text.replace("{", "{{").replace("}", "}}")
 
 
-def labelling_principles_version(principles_text: str) -> str:
+def labelling_principles_version(principles_text: str) -> Identifier:
     """
-    A short content hash identifying a version of the labelling principles.
+    Identify a version of the labelling principles by its content.
 
-    Hashes the rendered text the LLM sees, so the same text always gives the same
-    version and any edit that changes the prompt gives a new one.
+    Generated from the rendered text the LLM sees, so the same text always gives the
+    same version and any edit that changes the prompt gives a new one.
     """
-    return hashlib.sha256(principles_text.encode()).hexdigest()[:12]
+    return Identifier.generate(principles_text)
 
 
 def build_system_prompt_template(principles_pages: Sequence[str]) -> str:
@@ -212,10 +211,7 @@ class BaseLLMClassifier(Classifier, ZeroShotClassifier, VariantEnabledClassifier
         system_prompt_template: Annotated[
             LLMClassifierPrompt,
             Field(
-                description=(
-                    "The system prompt template for the LLM. Build it from the concept "
-                    "store with build_llm_classifier_prompt_async."
-                ),
+                description=("The system prompt template for the LLM"),
             ),
         ],
         random_seed: Annotated[

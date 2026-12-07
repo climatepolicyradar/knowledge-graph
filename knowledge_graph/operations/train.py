@@ -647,7 +647,7 @@ async def run_training(
             "system_prompt_template": prompt,
         }
         logger.info(
-            f"📝 Built the LLM prompt from the concept store:"
+            f"📝 Built the LLM prompt from the concept store: labelling principles version "
             f"{prompt.principles_version}, "
             f"{len(concept.preferred_scope_notes)} preferred scope notes"
         )

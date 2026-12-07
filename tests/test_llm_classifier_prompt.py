@@ -10,7 +10,7 @@ from knowledge_graph.classifier.large_language_model import (
     labelling_principles_version,
 )
 from knowledge_graph.concept import Concept
-from knowledge_graph.identifiers import StatementRank, WikibaseID
+from knowledge_graph.identifiers import Identifier, StatementRank, WikibaseID
 from knowledge_graph.wikibase import WikibaseSession
 
 
@@ -51,7 +51,7 @@ def test_labelling_principles_version__is_stable_and_changes_with_text():
 
     assert version == labelling_principles_version("Label it.")
     assert version != labelling_principles_version("Label it!")
-    assert len(version) == 12
+    assert isinstance(version, Identifier)
 
 
 class _FakeWikibase:
