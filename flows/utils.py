@@ -98,11 +98,6 @@ def build_run_output_identifier() -> RunOutputIdentifier:
     return f"{start_time}-{run_name}"
 
 
-def file_name_from_path(path: str) -> str:
-    """Get the file name from a path without the path or extension"""
-    return os.path.splitext(os.path.basename(path))[0]
-
-
 def sanitise_artifact_key_component(value: str) -> str:
     """Convert a string into a valid Prefect artifact key component."""
     sanitised = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
