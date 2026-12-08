@@ -39,6 +39,12 @@ def manifest_artifact():
         yield mock
 
 
+@pytest.fixture(autouse=True)
+def issues_artifact():
+    with patch("flows.wikibase_export.acreate_table_artifact", AsyncMock()) as mock:
+        yield mock
+
+
 async def snapshot_timestamps(s3, bucket: str) -> set[str]:
     keys = await list_keys(s3, bucket, f"{PREFIX}/snapshots/")
     return {key.split("/")[3] for key in keys}
@@ -70,7 +76,12 @@ async def test_flow_requires_bucket_outside_staging_and_production(
 
 @pytest.mark.asyncio
 async def test_flow_writes_but_holds_pointer_back_when_a_rule_raises(
-    MockedWikibaseSession, mock_s3_async_client, bucket, auth
+    MockedWikibaseSession,
+    mock_s3_async_client,
+    bucket,
+    auth,
+    manifest_artifact,
+    issues_artifact,
 ):
     def broken_rule(snapshot):
         raise ValueError("boom")
@@ -87,6 +98,8 @@ async def test_flow_writes_but_holds_pointer_back_when_a_rule_raises(
         mock_s3_async_client, bucket, f"{PREFIX}/snapshots/{timestamp}/manifest.json"
     )
     assert manifest["failed_rules"] == ["broken_rule"]
+    manifest_artifact.assert_awaited_once()
+    issues_artifact.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -152,3 +165,23 @@ async def test_flow_holds_pointer_back_on_an_error_issue(
         mock_s3_async_client, bucket, f"{PREFIX}/snapshots/{timestamp}/manifest.json"
     )
     assert manifest["issues"]["by_severity"] == {"error": 1}
+
+
+@pytest.mark.asyncio
+async def test_flow_shows_the_issues_as_an_artifact(
+    MockedWikibaseSession, mock_s3_async_client, bucket, auth, issues_artifact
+):
+    def one_rule(snapshot) -> list[Issue]:
+        return [Issue(entity_id="Q10", message="m")]
+
+    with patch("flows.wikibase_export.RULES", [one_rule]):
+        await wikibase_export.fn(
+            aws_env=AwsEnv.sandbox, wikibase_auth=auth, bucket=bucket
+        )
+
+    issues_artifact.assert_awaited_once()
+    artifact = issues_artifact.await_args.kwargs
+    assert artifact["key"] == "wikibase-export-issues-sandbox"
+    assert artifact["table"] == [
+        {"rule": "one_rule", "severity": "warning", "entity_id": "Q10", "message": "m"}
+    ]

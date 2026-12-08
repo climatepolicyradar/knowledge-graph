@@ -3,7 +3,7 @@ import os
 
 from cpr_sdk.ssm import get_aws_ssm_param
 from prefect import flow
-from prefect.artifacts import acreate_markdown_artifact
+from prefect.artifacts import acreate_markdown_artifact, acreate_table_artifact
 from pydantic import AnyHttpUrl, SecretStr
 
 from flows.utils import SlackNotify, get_run_name
@@ -99,6 +99,11 @@ async def wikibase_export(
             key=f"wikibase-export-manifest-{aws_env.value}",
             markdown=f"```json\n{json.dumps(manifest, indent=2, ensure_ascii=False)}\n```",
             description=f"Manifest for {snapshot_uri}",
+        )
+        await acreate_table_artifact(
+            key=f"wikibase-export-issues-{aws_env.value}",
+            table=[issue.model_dump() for issue in issues],
+            description=f"Issues in {snapshot_uri}",
         )
 
     if failed_rules:
