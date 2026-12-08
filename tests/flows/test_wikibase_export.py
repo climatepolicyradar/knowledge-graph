@@ -32,6 +32,12 @@ async def bucket(mock_s3_async_client):
         yield name
 
 
+@pytest.fixture(autouse=True)
+def manifest_artifact():
+    with patch("flows.wikibase_export.acreate_markdown_artifact", AsyncMock()) as mock:
+        yield mock
+
+
 @pytest.mark.asyncio
 async def test_flow_writes_snapshot_and_pointer(
     MockedWikibaseSession, mock_s3_async_client, bucket, auth
@@ -70,3 +76,16 @@ async def test_flow_writes_nothing_when_crawl_fails(
             )
 
     assert await list_keys(mock_s3_async_client, bucket, PREFIX) == set()
+
+
+@pytest.mark.asyncio
+async def test_flow_shows_the_manifest_as_an_artifact(
+    MockedWikibaseSession, mock_s3_async_client, bucket, auth, manifest_artifact
+):
+    await wikibase_export.fn(aws_env=AwsEnv.sandbox, wikibase_auth=auth, bucket=bucket)
+
+    manifest_artifact.assert_awaited_once()
+    artifact = manifest_artifact.await_args.kwargs
+    assert artifact["key"] == "wikibase-export-manifest-sandbox"
+    assert '"items": 10' in artifact["markdown"]
+    assert bucket in artifact["description"]

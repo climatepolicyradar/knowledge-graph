@@ -1,7 +1,9 @@
+import json
 import os
 
 from cpr_sdk.ssm import get_aws_ssm_param
 from prefect import flow
+from prefect.artifacts import acreate_markdown_artifact
 from pydantic import AnyHttpUrl, SecretStr
 
 from flows.utils import SlackNotify, get_run_name
@@ -9,6 +11,7 @@ from knowledge_graph.cloud import AwsEnv, get_async_session
 from knowledge_graph.operations.wikibase_export.snapshot import crawl
 from knowledge_graph.operations.wikibase_export.store import (
     advance_current,
+    build_manifest,
     write_snapshot,
 )
 from knowledge_graph.utils import get_logger
@@ -62,6 +65,7 @@ async def wikibase_export(
         f"crawled {len(snapshot.items)} items and {len(snapshot.properties)} properties"
     )
 
+    flow_run_name = get_run_name()
     session = get_async_session(aws_env)
     async with session.client("s3") as s3_client:
         prefix = await write_snapshot(
@@ -70,7 +74,7 @@ async def wikibase_export(
             snapshot,
             issues=[],
             failed_rules=[],
-            flow_run_name=get_run_name(),
+            flow_run_name=flow_run_name,
         )
         snapshot_uri = f"s3://{bucket}/{prefix}"
         logger.info(f"wrote snapshot to {snapshot_uri}")
@@ -79,3 +83,12 @@ async def wikibase_export(
             s3_client, bucket, snapshot, issues=[], failed_rules=[]
         )
         logger.info(f"current pointer {'moved' if advanced else 'left in place'}")
+
+        manifest = build_manifest(
+            snapshot, issues=[], failed_rules=[], flow_run_name=flow_run_name
+        )
+        await acreate_markdown_artifact(
+            key=f"wikibase-export-manifest-{aws_env.value}",
+            markdown=f"```json\n{json.dumps(manifest, indent=2, ensure_ascii=False)}\n```",
+            description=f"Manifest for {snapshot_uri}",
+        )
