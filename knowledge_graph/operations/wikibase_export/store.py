@@ -38,32 +38,16 @@ async def write_snapshot(
     """Write one snapshot's files and return the key prefix they are under."""
     prefix = snapshot_prefix(snapshot.timestamp)
 
-    await _put(
-        s3_client,
-        bucket,
-        f"{prefix}/items.jsonl",
-        _json_lines(map(_without_revision, snapshot.items)),
-    )
-    await _put(
-        s3_client,
-        bucket,
-        f"{prefix}/properties.jsonl",
-        _json_lines(map(_without_revision, snapshot.properties)),
-    )
-    await _put(
-        s3_client,
-        bucket,
-        f"{prefix}/redirects.jsonl",
-        _json_lines(
+    files: dict[str, Iterable[dict]] = {
+        "items.jsonl": map(_without_revision, snapshot.items),
+        "properties.jsonl": map(_without_revision, snapshot.properties),
+        "redirects.jsonl": (
             {"from": source, "to": target}
             for source, target in snapshot.redirects.items()
         ),
-    )
-    await _put(
-        s3_client,
-        bucket,
-        f"{prefix}/issues.jsonl",
-        _json_lines(issue.model_dump() for issue in issues),
-    )
+        "issues.jsonl": (issue.model_dump() for issue in issues),
+    }
+    for name, rows in files.items():
+        await _put(s3_client, bucket, f"{prefix}/{name}", _json_lines(rows))
 
     return prefix
