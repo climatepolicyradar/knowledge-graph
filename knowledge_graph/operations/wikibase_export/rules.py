@@ -120,14 +120,13 @@ def duplicate_english_label(snapshot: Snapshot) -> list[Issue]:
     for ids in ids_by_label.values():
         if len(ids) < 2:
             continue
-        for item_id in ids:
-            others = ", ".join(other for other in ids if other != item_id)
-            issues.append(
-                Issue(
-                    entity_id=item_id,
-                    message=f"shares its English label with {others}",
-                )
-            )
+        # One issue per pair, so a new duplicate doesn't change the existing issues
+        issues.extend(
+            Issue(entity_id=item_id, message=f"shares its English label with {other}")
+            for item_id in ids
+            for other in ids
+            if other != item_id
+        )
     return issues
 
 
