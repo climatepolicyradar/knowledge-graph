@@ -43,6 +43,7 @@ from flows.update_neo4j import update_concepts
 from flows.utils import Compute, JsonDict, get_prefect_job_variables
 from flows.vibe_check import vibe_check_inference
 from flows.vibe_check_generate_datasets import generate_vibe_checker_datasets
+from flows.wikibase_export import wikibase_export
 from knowledge_graph.cloud import (
     PROJECT_NAME,
     AwsEnv,
@@ -314,6 +315,23 @@ async def main() -> None:
             AwsEnv.production: "0 8 * * MON-THU",
             AwsEnv.staging: "0 9 * * MON-THU",
             AwsEnv.sandbox: "0 10 * * MON-THU",
+        },
+    )
+
+    await create_deployment(
+        flow=wikibase_export,
+        description="Export a raw, validated snapshot of Wikibase to S3",
+        concurrency_limit=ConcurrencyLimitConfig(
+            limit=1,
+            collision_strategy=ConcurrencyLimitStrategy.ENQUEUE,
+        ),
+        env_schedules={
+            AwsEnv.production: "0 7,11,15 * * MON-FRI",
+            AwsEnv.staging: "0 8 * * MON-FRI",
+        },
+        env_parameters={
+            AwsEnv.production: JsonDict({"enable_slack_notifications": True}),
+            AwsEnv.staging: JsonDict({"enable_slack_notifications": False}),
         },
     )
 
