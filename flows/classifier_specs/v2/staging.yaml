@@ -416,27 +416,6 @@
   classifier_id: v76y24qd
   classifiers_profile: primary
   wandb_registry_version: v13
-- wikibase_id: Q1651
-  concept_id: 2a4gwebb
-  classifier_id: 6rys3abe
-  classifiers_profile: primary
-  wandb_registry_version: v13
-  compute_environment:
-    gpu: true
-- wikibase_id: Q1652
-  concept_id: 5edqv54g
-  classifier_id: 57uwtz45
-  classifiers_profile: primary
-  wandb_registry_version: v10
-  compute_environment:
-    gpu: true
-- wikibase_id: Q1653
-  concept_id: set8cyd3
-  classifier_id: u86a8p2d
-  classifiers_profile: primary
-  wandb_registry_version: v12
-  compute_environment:
-    gpu: true
 - wikibase_id: Q1744
   concept_id: yvxkuenr
   classifier_id: ekzukwdz
