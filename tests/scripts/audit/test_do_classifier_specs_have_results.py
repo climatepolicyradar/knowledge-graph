@@ -1,9 +1,12 @@
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from flows.classifier_specs.spec_interface import ClassifierSpec
 from knowledge_graph.cloud import AwsEnv
 from scripts.audit.do_classifier_specs_have_results import (
+    BASE_PREFIX,
     Result,
     check_classifier_specs,
     check_single_spec,
@@ -26,20 +29,39 @@ def test_check_classifier_specs(mock_bucket, capsys):
     stdout, stderr = capsys.readouterr()
     assert "to_process: " in stdout
     assert (
-        f"Checking {test_aws_env} classifier specs in test_bucket/labelled_passages"
+        f"Checking {test_aws_env} classifier specs in test_bucket/{BASE_PREFIX}"
         in stdout
     )
     assert stderr == ""
 
 
-def test_check_single_spec(
-    mock_bucket, mock_bucket_labelled_passages, s3_prefix_labelled_passages
-):
-    _, name, alias = s3_prefix_labelled_passages.split("/")
-    classifier_spec = f"{name}:{alias}"
-    result = check_single_spec(bucket_name=mock_bucket, classifier_spec=classifier_spec)
+def test_check_single_spec(mock_s3_client, mock_bucket):
+    spec = ClassifierSpec.model_validate(
+        {
+            "wikibase_id": "Q788",
+            "classifier_id": "aaaa2222",
+            "wandb_registry_version": "v4",
+        }
+    )
+    key = os.path.join(BASE_PREFIX, "Q788", "aaaa2222", "CCLW.executive.1.1.json")
+    mock_s3_client.put_object(Bucket=mock_bucket, Key=key, Body=b"[]")
+
+    result = check_single_spec(bucket_name=mock_bucket, spec=spec)
     assert result.path_exists
-    assert result.classifier_spec == classifier_spec
+    assert result.classifier_spec == str(spec)
+    assert result.file_names == ["CCLW.executive.1.1.json"]
+
+
+def test_check_single_spec_without_results(mock_bucket):
+    spec = ClassifierSpec.model_validate(
+        {
+            "wikibase_id": "Q788",
+            "classifier_id": "aaaa2222",
+            "wandb_registry_version": "v4",
+        }
+    )
+    result = check_single_spec(bucket_name=mock_bucket, spec=spec)
+    assert not result.path_exists
 
 
 def test_collect_file_names(

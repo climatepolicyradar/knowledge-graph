@@ -3,10 +3,21 @@ from unittest.mock import Mock, patch
 import pytest
 import typer
 
+from flows.classifier_specs.spec_interface import ClassifierSpec
 from flows.deploy import run_deploy_existing, run_deploy_new
-from knowledge_graph.cloud import AwsEnv, ClassifierSpec
+from knowledge_graph.cloud import AwsEnv
 from knowledge_graph.identifiers import WikibaseID
 from scripts.deploy import existing, new
+
+
+def _make_spec(wikibase_id: str, version: str) -> ClassifierSpec:
+    return ClassifierSpec.model_validate(
+        {
+            "wikibase_id": wikibase_id,
+            "classifier_id": "aaaa2222",
+            "wandb_registry_version": version,
+        }
+    )
 
 
 def _make_mock_classifier(classifier_id: str = "clf-abc") -> Mock:
@@ -21,16 +32,16 @@ def _make_mock_classifier(classifier_id: str = "clf-abc") -> Mock:
 @patch("flows.deploy.refresh_all_available_classifiers")
 @patch("flows.deploy.run_promotion")
 @patch("flows.deploy._train_locally")
-@patch("flows.deploy.parse_spec_file")
+@patch("flows.deploy.load_classifier_specs")
 @patch("flows.deploy.validate_transition")
 def test_existing_trains_and_promotes_each_spec(
-    mock_validate, mock_parse_spec, mock_train, mock_promote, mock_refresh
+    mock_validate, mock_load_specs, mock_train, mock_promote, mock_refresh
 ):
     specs = [
-        ClassifierSpec(name="Q100", alias="v1"),
-        ClassifierSpec(name="Q200", alias="v2"),
+        _make_spec("Q100", "v1"),
+        _make_spec("Q200", "v2"),
     ]
-    mock_parse_spec.return_value = specs
+    mock_load_specs.return_value = specs
     mock_train.return_value = _make_mock_classifier("clf-1")
 
     run_deploy_existing(
@@ -47,12 +58,12 @@ def test_existing_trains_and_promotes_each_spec(
 @patch("flows.deploy.refresh_all_available_classifiers")
 @patch("flows.deploy.run_promotion")
 @patch("flows.deploy._train_locally")
-@patch("flows.deploy.parse_spec_file")
+@patch("flows.deploy.load_classifier_specs")
 @patch("flows.deploy.validate_transition")
 def test_existing_skips_promote_when_promote_is_false(
-    mock_validate, mock_parse_spec, mock_train, mock_promote, mock_refresh
+    mock_validate, mock_load_specs, mock_train, mock_promote, mock_refresh
 ):
-    mock_parse_spec.return_value = [ClassifierSpec(name="Q100", alias="v1")]
+    mock_load_specs.return_value = [_make_spec("Q100", "v1")]
     mock_train.return_value = _make_mock_classifier()
 
     run_deploy_existing(
@@ -69,12 +80,12 @@ def test_existing_skips_promote_when_promote_is_false(
 @patch("flows.deploy.refresh_all_available_classifiers")
 @patch("flows.deploy.run_promotion")
 @patch("flows.deploy._train_locally")
-@patch("flows.deploy.parse_spec_file")
+@patch("flows.deploy.load_classifier_specs")
 @patch("flows.deploy.validate_transition")
 def test_existing_skips_train_and_promote_when_both_false(
-    mock_validate, mock_parse_spec, mock_train, mock_promote, mock_refresh
+    mock_validate, mock_load_specs, mock_train, mock_promote, mock_refresh
 ):
-    mock_parse_spec.return_value = [ClassifierSpec(name="Q100", alias="v1")]
+    mock_load_specs.return_value = [_make_spec("Q100", "v1")]
 
     run_deploy_existing(
         from_aws_env=AwsEnv.staging,
@@ -90,12 +101,12 @@ def test_existing_skips_train_and_promote_when_both_false(
 @patch("flows.deploy.refresh_all_available_classifiers")
 @patch("flows.deploy.run_promotion")
 @patch("flows.deploy._train_locally")
-@patch("flows.deploy.parse_spec_file")
+@patch("flows.deploy.load_classifier_specs")
 @patch("flows.deploy.validate_transition")
 def test_existing_calls_refresh_after_processing(
-    mock_validate, mock_parse_spec, mock_train, mock_promote, mock_refresh
+    mock_validate, mock_load_specs, mock_train, mock_promote, mock_refresh
 ):
-    mock_parse_spec.return_value = [ClassifierSpec(name="Q100", alias="v1")]
+    mock_load_specs.return_value = [_make_spec("Q100", "v1")]
     mock_train.return_value = _make_mock_classifier()
 
     run_deploy_existing(
@@ -111,12 +122,12 @@ def test_existing_calls_refresh_after_processing(
 @patch("flows.deploy.refresh_all_available_classifiers")
 @patch("flows.deploy.run_promotion")
 @patch("flows.deploy._train_locally")
-@patch("flows.deploy.parse_spec_file")
+@patch("flows.deploy.load_classifier_specs")
 @patch("flows.deploy.validate_transition")
 def test_existing_raises_when_train_returns_no_classifier(
-    mock_validate, mock_parse_spec, mock_train, mock_promote, mock_refresh
+    mock_validate, mock_load_specs, mock_train, mock_promote, mock_refresh
 ):
-    mock_parse_spec.return_value = [ClassifierSpec(name="Q100", alias="v1")]
+    mock_load_specs.return_value = [_make_spec("Q100", "v1")]
     mock_train.return_value = None
 
     with pytest.raises(ValueError, match="No classifier returned"):

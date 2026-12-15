@@ -13,12 +13,12 @@ into operations/flows directly rather than other `scripts/` modules.
 
 import asyncio
 
+from flows.classifier_specs.spec_interface import load_classifier_specs
 from flows.promote import run_promotion
 from flows.update_classifier_spec import refresh_all_available_classifiers
 from knowledge_graph.classifier import Classifier
 from knowledge_graph.cloud import (
     AwsEnv,
-    parse_spec_file,
     validate_transition,
 )
 from knowledge_graph.identifiers import WikibaseID
@@ -79,22 +79,22 @@ def run_deploy_existing(
     validate_transition(from_aws_env, to_aws_env)
     validate_classifiers_profiles(add_classifiers_profiles, remove_classifiers_profiles)
 
-    specs = parse_spec_file(from_aws_env)
+    specs = load_classifier_specs(from_aws_env)
     logger.info(f"loaded {len(specs)} classifier specifications")
 
     for spec in specs:
-        logger.info(f"processing {spec.name}:{spec.alias}")
+        logger.info(f"processing {spec}")
 
         if train:
             logger.info("training")
-            classifier = _train_locally(WikibaseID(spec.name), to_aws_env)
+            classifier = _train_locally(spec.wikibase_id, to_aws_env)
             if not classifier:
                 raise ValueError("No classifier returned from training.")
 
             if promote:
                 logger.info("promoting")
                 run_promotion(
-                    wikibase_id=WikibaseID(spec.name),
+                    wikibase_id=spec.wikibase_id,
                     classifier_id=classifier.id,
                     aws_env=to_aws_env,
                     add_classifiers_profiles=add_classifiers_profiles,
