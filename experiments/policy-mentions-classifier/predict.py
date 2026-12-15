@@ -239,7 +239,7 @@ def load_documents_from_pipeline(document_ids: list[str]) -> dict:
             if document.pdf_data
             else {}
         )
-        passages = [
+        if passages := [
             {
                 "text": text,
                 "text_block_id": str(idx),
@@ -248,8 +248,7 @@ def load_documents_from_pipeline(document_ids: list[str]) -> dict:
                 "page_numbers": pages.get(block_id, []),
             }
             for text, block_id, idx in document_passages(document)
-        ]
-        if passages:
+        ]:
             documents[document_id] = {
                 "document_name": "",
                 "document_slug": "",
