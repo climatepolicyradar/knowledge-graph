@@ -155,7 +155,7 @@ class ClassifierFactory:
             ]
             module = importlib.import_module(module_path, __package__)
             classifier_class = getattr(module, name)
-            return classifier_class(concept)
+            return classifier_class(concept, **classifier_kwargs)
 
         # Then handle more generic cases
         return KeywordClassifier(concept)

@@ -7,6 +7,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from knowledge_graph.classifier import ClassifierFactory
 from knowledge_graph.classifier.bert_based import BertBasedClassifier
 from knowledge_graph.classifier.classifier import Classifier
 from knowledge_graph.classifier.keyword import (
@@ -1040,3 +1041,17 @@ def test_classifier_load_preserves_new_max_length_default(tmp_path):
 
     assert isinstance(loaded, BertBasedClassifier)
     assert loaded.max_length == 1024
+
+
+def test_classifier_factory_passes_kwargs_to_bespoke_classifiers():
+    """Overrides must reach a concept's default classifier, not be silently dropped."""
+    concept = Concept(wikibase_id=WikibaseID("Q2994"), preferred_label="test")
+
+    with patch.object(BertBasedClassifier, "download_model_and_tokenizer"):
+        classifier = ClassifierFactory.create(
+            concept, classifier_kwargs={"max_length": 512, "unfreeze_layers": 2}
+        )
+
+    assert isinstance(classifier, BertBasedClassifier)
+    assert classifier.max_length == 512
+    assert classifier.unfreeze_layers == 2
