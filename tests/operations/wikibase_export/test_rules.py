@@ -111,13 +111,12 @@ def test_duplicate_english_label_ignores_case_and_whitespace():
 
     assert [(i.entity_id, i.message) for i in issues] == [
         ("Q1", "shares its English label with Q2"),
-        ("Q2", "shares its English label with Q1"),
     ]
 
 
-def test_duplicate_english_label_reports_each_pair():
+def test_duplicate_english_label_reports_each_pair_once():
     snapshot = make_snapshot(
-        make_item("Q1", label="a"),
+        make_item("Q10", label="a"),
         make_item("Q2", label="a"),
         make_item("Q3", label="a"),
     )
@@ -125,12 +124,9 @@ def test_duplicate_english_label_reports_each_pair():
     issues = duplicate_english_label(snapshot)
 
     assert [(i.entity_id, i.message) for i in issues] == [
-        ("Q1", "shares its English label with Q2"),
-        ("Q1", "shares its English label with Q3"),
-        ("Q2", "shares its English label with Q1"),
         ("Q2", "shares its English label with Q3"),
-        ("Q3", "shares its English label with Q1"),
-        ("Q3", "shares its English label with Q2"),
+        ("Q2", "shares its English label with Q10"),
+        ("Q3", "shares its English label with Q10"),
     ]
 
 
