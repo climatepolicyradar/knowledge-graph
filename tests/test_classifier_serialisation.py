@@ -99,7 +99,9 @@ def test_whether_a_saved_classifier_is_only_plain_data(
     assert {CONFIG_FILENAME, CONCEPT_FILENAME} <= {path.name for path in saved_files}
     assert not [path for path in saved_files if path.suffix in {".pickle", ".pkl"}]
 
-    config = json.loads((tmp_path / "classifier" / CONFIG_FILENAME).read_text())
+    config = json.loads(
+        (tmp_path / "classifier" / CONFIG_FILENAME).read_text(encoding="utf-8")
+    )
     assert config["format_version"] == FORMAT_VERSION
     assert config["class_name"] == original.name
     assert config["wikibase_id"] == "Q123"
@@ -115,7 +117,9 @@ def test_whether_labelled_passages_are_left_out_of_the_saved_concept(
     original = make_classifier(concept)
     original.save(tmp_path / "classifier")
 
-    saved_concept = json.loads((tmp_path / "classifier" / CONCEPT_FILENAME).read_text())
+    saved_concept = json.loads(
+        (tmp_path / "classifier" / CONCEPT_FILENAME).read_text(encoding="utf-8")
+    )
     assert saved_concept["labelled_passages"] == []
     # Stripping the passages mustn't change the classifier's ID
     assert Classifier.load(tmp_path / "classifier").id == original.id
@@ -160,16 +164,18 @@ def test_whether_saving_works_when_the_package_isnt_installed(
     )
     KeywordClassifier(concept).save(tmp_path / "classifier")
 
-    config = json.loads((tmp_path / "classifier" / CONFIG_FILENAME).read_text())
+    config = json.loads(
+        (tmp_path / "classifier" / CONFIG_FILENAME).read_text(encoding="utf-8")
+    )
     assert config["library_version"] == "unknown"
 
 
 def test_whether_loading_fails_when_the_rebuilt_id_differs(tmp_path, concept):
     KeywordClassifier(concept).save(tmp_path / "classifier")
     config_path = tmp_path / "classifier" / CONFIG_FILENAME
-    config = json.loads(config_path.read_text())
+    config = json.loads(config_path.read_text(encoding="utf-8"))
     config["classifier_id"] = "aaaa2222"
-    config_path.write_text(json.dumps(config))
+    config_path.write_text(json.dumps(config), encoding="utf-8")
 
     with pytest.raises(ValueError, match="aaaa2222"):
         Classifier.load(tmp_path / "classifier")
@@ -187,9 +193,9 @@ def test_whether_loading_fails_on_a_config_this_code_cant_read(
 ):
     KeywordClassifier(concept).save(tmp_path / "classifier")
     config_path = tmp_path / "classifier" / CONFIG_FILENAME
-    config = json.loads(config_path.read_text())
+    config = json.loads(config_path.read_text(encoding="utf-8"))
     config[field] = value
-    config_path.write_text(json.dumps(config))
+    config_path.write_text(json.dumps(config), encoding="utf-8")
 
     with pytest.raises(ValueError, match=error):
         Classifier.load(tmp_path / "classifier")
@@ -229,7 +235,9 @@ def test_whether_a_keyword_classifier_saved_by_older_code_still_loads():
     If this fails, a code change has broken classifiers that are already saved.
     Don't regenerate the fixture to make it pass.
     """
-    config = json.loads((GOLDEN_KEYWORD_CLASSIFIER / CONFIG_FILENAME).read_text())
+    config = json.loads(
+        (GOLDEN_KEYWORD_CLASSIFIER / CONFIG_FILENAME).read_text(encoding="utf-8")
+    )
 
     loaded = Classifier.load(GOLDEN_KEYWORD_CLASSIFIER)
 

@@ -347,10 +347,10 @@ class Classifier(ABC):
         staging_path.mkdir(parents=True)
         try:
             (staging_path / CONFIG_FILENAME).write_text(
-                config.model_dump_json(indent=2)
+                config.model_dump_json(indent=2), encoding="utf-8"
             )
             (staging_path / CONCEPT_FILENAME).write_text(
-                concept_snapshot.model_dump_json(indent=2)
+                concept_snapshot.model_dump_json(indent=2), encoding="utf-8"
             )
             self._save_artifacts(staging_path)
             if path.exists():
@@ -377,14 +377,16 @@ class Classifier(ABC):
             return cls._deprecated_load_using_pickle(path, model_to_cuda=model_to_cuda)
 
         config = ClassifierConfig.model_validate_json(
-            (path / CONFIG_FILENAME).read_text()
+            (path / CONFIG_FILENAME).read_text(encoding="utf-8")
         )
         if config.format_version > FORMAT_VERSION:
             raise ValueError(
                 f"{path} was saved in format version {config.format_version}, but this "
                 f"code can only read up to version {FORMAT_VERSION}"
             )
-        concept = Concept.model_validate_json((path / CONCEPT_FILENAME).read_text())
+        concept = Concept.model_validate_json(
+            (path / CONCEPT_FILENAME).read_text(encoding="utf-8")
+        )
 
         classifier_class = get_classifier_class(config.class_name)
         classifier = classifier_class._from_saved(concept, config, path)
