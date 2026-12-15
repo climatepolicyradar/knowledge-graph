@@ -52,6 +52,30 @@ async def _get(s3_client: S3Client, bucket: str, key: str) -> str | None:
     return (await response["Body"].read()).decode("utf-8")
 
 
+def build_manifest(
+    snapshot: Snapshot,
+    issues: list[Issue],
+    failed_rules: list[str],
+    flow_run_name: str | None,
+) -> dict:
+    """Describe one snapshot: where it came from, its counts and its issues."""
+    return {
+        "snapshot": snapshot.timestamp,
+        "wikibase_url": snapshot.wikibase_url,
+        "counts": {
+            "items": len(snapshot.items),
+            "properties": len(snapshot.properties),
+            "redirects": len(snapshot.redirects),
+        },
+        "issues": {
+            "by_rule": dict(Counter(issue.rule for issue in issues)),
+            "by_severity": dict(Counter(issue.severity for issue in issues)),
+        },
+        "failed_rules": failed_rules,
+        "flow_run_name": flow_run_name,
+    }
+
+
 async def write_snapshot(
     s3_client: S3Client,
     bucket: str,
@@ -75,21 +99,7 @@ async def write_snapshot(
     for name, rows in files.items():
         await _put(s3_client, bucket, f"{prefix}/{name}", _json_lines(rows))
 
-    manifest = {
-        "snapshot": snapshot.timestamp,
-        "wikibase_url": snapshot.wikibase_url,
-        "counts": {
-            "items": len(snapshot.items),
-            "properties": len(snapshot.properties),
-            "redirects": len(snapshot.redirects),
-        },
-        "issues": {
-            "by_rule": dict(Counter(issue.rule for issue in issues)),
-            "by_severity": dict(Counter(issue.severity for issue in issues)),
-        },
-        "failed_rules": failed_rules,
-        "flow_run_name": flow_run_name,
-    }
+    manifest = build_manifest(snapshot, issues, failed_rules, flow_run_name)
     # Written last: a snapshot without a manifest is incomplete
     await _put(
         s3_client,
