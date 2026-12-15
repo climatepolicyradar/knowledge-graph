@@ -7,21 +7,18 @@ from pathlib import Path
 
 import boto3
 import typer
-import yaml  # pyright: ignore[reportAttributeAccessIssue]
 from botocore.exceptions import ClientError
 
+from flows.classifier_specs.spec_interface import ClassifierSpec, load_classifier_specs
+from flows.config import INFERENCE_DOCUMENT_TARGET_PREFIX_DEFAULT
 from knowledge_graph.cloud import AwsEnv
 from knowledge_graph.config import data_dir
 
 app = typer.Typer()
 
-BASE_PREFIX = os.getenv("LABELLED_PASSAGES_PREFIX", "labelled_passages")
-YAML_FILES_MAP = {
-    "prod": "flows/classifier_specs/prod.yaml",
-    "staging": "flows/classifier_specs/staging.yaml",
-    "sandbox": "flows/classifier_specs/sandbox.yaml",
-    "labs": "flows/classifier_specs/labs.yaml",
-}
+BASE_PREFIX = os.getenv(
+    "INFERENCE_RESULTS_PREFIX", INFERENCE_DOCUMENT_TARGET_PREFIX_DEFAULT.rstrip("/")
+)
 INFERENCE_RESULTS_AUDIT_DIR = data_dir / "audit" / "inference_results"
 
 
@@ -48,10 +45,10 @@ def collect_file_names(bucket_name: str, prefix: str) -> list[str]:
     return file_names
 
 
-def check_single_spec(bucket_name: str, classifier_spec: str) -> Result:
+def check_single_spec(bucket_name: str, spec: ClassifierSpec) -> Result:
     """Check inference output for a single classifier_spec."""
-    classifier_model, classifier_alias = classifier_spec.split(":")
-    prefix = os.path.join(BASE_PREFIX, classifier_model, classifier_alias)
+    classifier_spec = str(spec)
+    prefix = os.path.join(BASE_PREFIX, spec.wikibase_id, spec.classifier_id)
     try:
         file_names = collect_file_names(bucket_name, prefix)
     except ClientError as e:
@@ -119,8 +116,7 @@ def check_classifier_specs(
     """
     start_time = datetime.now().isoformat()
     typer.echo(f"Checking {aws_env} classifier specs in {bucket_name}/{BASE_PREFIX}")
-    with open(YAML_FILES_MAP[aws_env], "r") as file:
-        data = yaml.safe_load(file)
+    data = load_classifier_specs(aws_env)
 
     to_process = []
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
