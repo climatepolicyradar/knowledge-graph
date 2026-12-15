@@ -12,9 +12,10 @@ import importlib
 import os
 import subprocess
 
-from cpr_sdk.ssm import get_aws_ssm_param
 from prefect import flow, task
 from prefect.futures import wait
+
+from knowledge_graph.cloud import get_aws_ssm_param
 
 
 def _wait_for_futures_and_check_failures(futures_dict: dict, task_type: str):

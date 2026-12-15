@@ -33,7 +33,6 @@ import aioboto3
 import prefect.exceptions
 import prefect.logging
 from botocore.exceptions import ClientError
-from cpr_sdk.s3 import S3_PATTERN
 from prefect.artifacts import create_progress_artifact, update_progress_artifact
 from prefect.client.schemas.objects import FlowRun, State, StateType
 from prefect.context import FlowRunContext, TaskRunContext, get_run_context
@@ -71,6 +70,8 @@ DocumentObjectUri = NewType("DocumentObjectUri", str)
 DocumentStem = NewType("DocumentStem", str)
 # Passed to a self-sufficient flow run
 DocumentImporter = NewType("DocumentImporter", tuple[DocumentStem, DocumentObjectUri])
+
+S3_PATTERN = re.compile(r"s3://(?P<bucket>[\w-]+)/(?P<prefix>.+)")
 
 DOCUMENT_ID_PATTERN = re.compile(r"^((?:[^.]+\.){3}[^._]+)")
 
