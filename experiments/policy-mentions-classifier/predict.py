@@ -1,15 +1,10 @@
 """
-Run the policy-mentions classifier over documents pulled from Snowflake.
+Run the document mentions classifier (Q2994) over a set of documents.
 
-Ported from the archived ``policy-mentions-classifier`` repo (``scripts/predict.py``
-and ``scripts/use_model.py``). The fine-tuned ModernBERT-base weights live in
-``s3://policy-mentions-classifier/models`` and are downloaded into ``./models/``
-on first run.
-
-Documents are selected by id or slug; all English passages for each document are
-fetched from Snowflake (same connection as ``knowledge_graph.operations.snowflake``),
-classified, and written to one CSV per document under
-``data/policy-mentions-classifier/outputs/``.
+The classifier is loaded from W&B, which needs access to the production AWS account.
+English passages are read from Snowflake, or with ``--source pipeline`` from the S3 files
+that the inference pipeline runs on. Predictions are written to one CSV per document
+under ``data/policy-mentions-classifier/outputs/``.
 
     uv run python experiments/policy-mentions-classifier/predict.py --document-id <id>
     uv run python experiments/policy-mentions-classifier/predict.py --document-slug <slug>
@@ -19,15 +14,16 @@ classified, and written to one CSV per document under
 """
 
 import json
+import os
 from datetime import date, datetime
+from enum import Enum
 from pathlib import Path
 from typing import Optional
 
-import boto3
 import numpy as np
 import pandas as pd
-import torch
 import typer
+from botocore.exceptions import ClientError
 from rich.console import Console
 from rich.progress import (
     BarColumn,
@@ -38,76 +34,52 @@ from rich.progress import (
     TimeRemainingColumn,
 )
 from rich.table import Table
-from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-from knowledge_graph.config import data_dir
+from knowledge_graph.classifier.bert_based import BertBasedClassifier
+from knowledge_graph.cloud import AwsEnv, get_s3_client
+from knowledge_graph.config import aws_region, data_dir
 from knowledge_graph.operations.snowflake import connect_to_snowflake
+from knowledge_graph.wandb_helpers import load_classifier_from_wandb
 
 console = Console()
 app = typer.Typer()
 
-# Model artifacts (kept in S3 so they survive the source repo being archived)
-MODEL_S3_BUCKET = "policy-mentions-classifier"
-MODEL_S3_PREFIX = "models"
-MODEL_DIR = Path(__file__).parent / "models"
-BASE_MODEL_ID = "answerdotai/ModernBERT-base"
+CLASSIFIER_WANDB_PATH = "climatepolicyradar/Q2994/a53kkr4y:v0"
 
-# Snowflake — schema mirrors knowledge_graph/operations/build_dataset.py
 DOCUMENTS_TABLE = "PRODUCTION.PUBLISHED.PIPELINE_DOCUMENTS"
 PASSAGES_TABLE = "PRODUCTION.PUBLISHED.PASSAGES"
 MINIMUM_TEXT_CHARS = 20
-MAX_LENGTH = 512
+
+# Where the production inference deployment reads documents from
+PIPELINE_BUCKET = "cpr-prod-data-pipeline-cache"
+PIPELINE_PREFIX = "embeddings_input_v2"
+
 BATCH_SIZE = 100
 
-# A passage is labelled class 1 (policy mention) only when the model's class-1
-# probability meets this threshold; otherwise class 0. Kept low because BERT is only
-# a cost filter ahead of the LLM, so recall matters more than precision.
+# Overrides the classifier's own threshold. Kept low because BERT is only a cost filter
+# ahead of the LLM, so recall matters more than precision.
 THRESHOLD = 0.5
 
-# Outputs: one CSV per document, named by slug
 OUTPUT_DIR = data_dir / "policy-mentions-classifier" / "outputs"
 
 
-def ensure_model(model_dir: Path = MODEL_DIR) -> None:
-    """Download the model from S3 into ``model_dir`` if it isn't already present."""
-    model_dir.mkdir(parents=True, exist_ok=True)
-    if (model_dir / "model.safetensors").exists():
-        console.print(f"Using cached model at [bold white]{model_dir}[/]")
-        return
+class Source(str, Enum):
+    """Where to read passages from."""
 
-    console.print(
-        f"Model not found locally; downloading from "
-        f"[bold white]s3://{MODEL_S3_BUCKET}/{MODEL_S3_PREFIX}[/]..."
-    )
-    s3 = boto3.client("s3")
-    paginator = s3.get_paginator("list_objects_v2")
-    for page in paginator.paginate(Bucket=MODEL_S3_BUCKET, Prefix=MODEL_S3_PREFIX):
-        for obj in page.get("Contents", []):
-            key = obj["Key"]
-            if obj["Size"] == 0:  # skip the "directory" placeholder key
-                continue
-            local_path = model_dir / Path(key).name
-            console.print(f"  ↓ {key}")
-            s3.download_file(MODEL_S3_BUCKET, key, str(local_path))
-    console.print("✅ Model downloaded")
+    snowflake = "snowflake"
+    pipeline = "pipeline"
 
 
-def load_model(model_dir: Path = MODEL_DIR):
-    """Load the fine-tuned model and tokenizer."""
-    console.print(f"Loading trained model from: [bold white]{model_dir}[/]")
-    # Tokenizer comes from the original base model (use_fast=False avoids tiktoken issues)
-    console.print(f"Loading tokenizer from base model: [bold white]{BASE_MODEL_ID}[/]")
-    tokenizer = AutoTokenizer.from_pretrained(BASE_MODEL_ID, use_fast=False)
-    model = AutoModelForSequenceClassification.from_pretrained(model_dir)
-    model.eval()
-    console.print("✅ Model and tokenizer loaded")
-
-    model_info = {
-        "model_name": getattr(model.config, "model_type", "Unknown") + " (fine-tuned)",
-        "model_path": str(model_dir),
-        "base_model": BASE_MODEL_ID,
-    }
-    return model, tokenizer, model_info
+def load_classifier(wandb_path: str) -> BertBasedClassifier:
+    """Load the classifier from W&B."""
+    console.print(f"Loading classifier from W&B: [bold white]{wandb_path}[/]")
+    classifier = load_classifier_from_wandb(wandb_path)
+    if not isinstance(classifier, BertBasedClassifier):
+        raise typer.BadParameter(
+            f"Expected a BertBasedClassifier at {wandb_path}, got {classifier.name}"
+        )
+    console.print(f"✅ Loaded {classifier} on [bold yellow]{classifier.device}[/]")
+    return classifier
 
 
 def read_ids_file(path: Path) -> list[str]:
@@ -117,7 +89,7 @@ def read_ids_file(path: Path) -> list[str]:
         for line in path.read_text().splitlines()
         if (doc_id := line.split("#", 1)[0].strip())
     ]
-    return list(dict.fromkeys(ids))  # de-duplicate, preserving order
+    return list(dict.fromkeys(ids))
 
 
 def _parse_array(value) -> list:
@@ -219,25 +191,85 @@ def load_documents_from_snowflake(
     return document_passage_dict
 
 
-def predict_single_text(text: str, model, tokenizer, device: str = "cpu"):
-    """Predict a single passage (used as a fallback when a batch fails)."""
-    inputs = tokenizer(
-        text, padding=True, truncation=True, max_length=MAX_LENGTH, return_tensors="pt"
+def _get_pipeline_document(s3_client, document_id: str) -> Optional[bytes]:
+    """Fetch a document's pipeline input, preferring its English translation."""
+    for stem in (f"{document_id}_translated_en", document_id):
+        try:
+            response = s3_client.get_object(
+                Bucket=PIPELINE_BUCKET, Key=f"{PIPELINE_PREFIX}/{stem}.json"
+            )
+            return response["Body"].read()
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") != "NoSuchKey":
+                raise
+    return None
+
+
+def load_documents_from_pipeline(document_ids: list[str]) -> dict:
+    """
+    Read the passages that the inference pipeline would run on, grouped by document.
+
+    Returns the same shape as ``load_documents_from_snowflake``. The pipeline's files
+    have no document metadata, so the name, slug, URL, family and geographies are empty.
+    """
+    # flows.inference needs AWS_ENV to be set when it's imported
+    os.environ.setdefault("AWS_ENV", AwsEnv.production.value)
+    from flows.inference import document_passages, is_noop_document
+    from flows.models import BaseParserOutputV2
+
+    console.print(
+        f"🪣 Reading documents from [bold white]s3://{PIPELINE_BUCKET}/{PIPELINE_PREFIX}[/]"
     )
-    inputs = {k: v.to(device) for k, v in inputs.items()}
-    with torch.no_grad():
-        logits = model(**inputs).logits
-        probabilities = torch.softmax(logits, dim=-1)
-        predicted_class = torch.argmax(logits, dim=-1).item()
-        confidence = probabilities[0][predicted_class].item()
-    return predicted_class, confidence, probabilities[0].cpu().numpy()
+    s3_client = get_s3_client(AwsEnv.production, aws_region)
+
+    documents: dict = {}
+    for document_id in document_ids:
+        content = _get_pipeline_document(s3_client, document_id)
+        if content is None:
+            continue
+        document = BaseParserOutputV2.model_validate_json(content)
+        if is_noop_document(document):
+            continue
+
+        pages = (
+            {
+                block.id: [page.number for page in block.pages]
+                for block in document.pdf_data.text_blocks
+            }
+            if document.pdf_data
+            else {}
+        )
+        passages = [
+            {
+                "text": text,
+                "text_block_id": str(idx),
+                "passage_id": block_id,
+                "passage_idx": idx,
+                "page_numbers": pages.get(block_id, []),
+            }
+            for text, block_id, idx in document_passages(document)
+        ]
+        if passages:
+            documents[document_id] = {
+                "document_name": "",
+                "document_slug": "",
+                "document_source_url": "",
+                "family_import_id": "",
+                "geographies": [],
+                "passages": passages,
+            }
+
+    n_passages = sum(len(d["passages"]) for d in documents.values())
+    console.print(f"📝 Loaded {n_passages} passages from {len(documents)} documents")
+    return documents
 
 
-def _result_row(passage: dict, probs, threshold: float = THRESHOLD) -> dict:
+def _result_row(
+    passage: dict, class_1_prob: float, threshold: float = THRESHOLD
+) -> dict:
     """Build a result row, applying ``threshold`` to decide predicted_class."""
-    class_0_prob, class_1_prob = float(probs[0]), float(probs[1])
+    class_0_prob = 1 - class_1_prob
     predicted_class = 1 if class_1_prob >= threshold else 0
-    # Report the probability of the class we actually assigned.
     confidence = class_1_prob if predicted_class == 1 else class_0_prob
     return {
         "text": passage["text"],
@@ -254,9 +286,7 @@ def _result_row(passage: dict, probs, threshold: float = THRESHOLD) -> dict:
 
 def predict_document(
     passages: list[dict],
-    model,
-    tokenizer,
-    device: str = "cpu",
+    classifier: BertBasedClassifier,
     batch_size: int = BATCH_SIZE,
     progress: Optional[Progress] = None,
     task_id=None,
@@ -270,29 +300,16 @@ def predict_document(
         batch = passages[i : i + batch_size]
         texts = [p["text"] for p in batch]
         try:
-            inputs = tokenizer(
-                texts,
-                padding=True,
-                truncation=True,
-                max_length=MAX_LENGTH,
-                return_tensors="pt",
-            )
-            inputs = {k: v.to(device) for k, v in inputs.items()}
-            with torch.no_grad():
-                logits = model(**inputs).logits
-                probabilities = torch.softmax(logits, dim=-1).cpu().numpy()
-
-            for j, passage in enumerate(batch):
-                results.append(_result_row(passage, probabilities[j], threshold))
+            probabilities = classifier.predict_proba_batch(texts)
+            for passage, probability in zip(batch, probabilities, strict=True):
+                results.append(_result_row(passage, probability, threshold))
         except Exception as e:
             console.print(f"Error processing batch: [bold red]{e}[/]")
-            # Fall back to one-at-a-time prediction for this batch
+            # Retry one at a time, so one bad passage doesn't lose the whole batch
             for passage in batch:
                 try:
-                    _, _, probs = predict_single_text(
-                        passage["text"], model, tokenizer, device
-                    )
-                    results.append(_result_row(passage, probs, threshold))
+                    [probability] = classifier.predict_proba_batch([passage["text"]])
+                    results.append(_result_row(passage, probability, threshold))
                 except Exception as single_e:
                     console.print(
                         f"Error processing single passage: [bold red]{single_e}[/]"
@@ -359,6 +376,13 @@ def main(
         exists=True,
         dir_okay=False,
     ),
+    source: Source = typer.Option(
+        Source.snowflake,
+        help=(
+            "Where to read passages from: Snowflake, or the S3 files that the "
+            "inference pipeline runs on (document ids only, no document metadata)."
+        ),
+    ),
     combined_output: Optional[Path] = typer.Option(
         None,
         "--combined-output",
@@ -371,6 +395,9 @@ def main(
         THRESHOLD, help="class_1_prob threshold for predicted_class."
     ),
     batch_size: int = typer.Option(BATCH_SIZE, help="Inference batch size."),
+    classifier_wandb_path: str = typer.Option(
+        CLASSIFIER_WANDB_PATH, help="W&B path of the BertBasedClassifier to run."
+    ),
 ):
     """Classify the passages of the requested documents and save per-document CSVs."""
     document_ids = list(document_id or [])
@@ -384,6 +411,9 @@ def main(
             "--ids-file[/]"
         )
         raise typer.Exit(code=1)
+    if source is Source.pipeline and document_slugs:
+        console.print("[bold red]--document-slug only works with --source snowflake[/]")
+        raise typer.Exit(code=1)
     if combined_output is not None and combined_output.suffix not in (
         ".parquet",
         ".csv",
@@ -391,18 +421,12 @@ def main(
         console.print("[bold red]--combined-output must end in .parquet or .csv[/]")
         raise typer.Exit(code=1)
 
-    ensure_model()
-    model, tokenizer, model_info = load_model()
-    if torch.cuda.is_available():
-        device = "cuda"
-    elif torch.backends.mps.is_available():
-        device = "mps"
-    else:
-        device = "cpu"
-    model.to(device)
-    console.print(f"Using device: [bold yellow]{device}[/]")
+    classifier = load_classifier(classifier_wandb_path)
 
-    documents = load_documents_from_snowflake(document_ids, document_slugs)
+    if source is Source.pipeline:
+        documents = load_documents_from_pipeline(document_ids)
+    else:
+        documents = load_documents_from_snowflake(document_ids, document_slugs)
     if not documents:
         console.print("[bold yellow]No passages found for the requested documents[/]")
         raise typer.Exit()
@@ -430,9 +454,7 @@ def main(
         for doc_id, doc in documents.items():
             rows, errors = predict_document(
                 doc["passages"],
-                model,
-                tokenizer,
-                device,
+                classifier,
                 batch_size,
                 progress=progress,
                 task_id=task,
@@ -468,7 +490,7 @@ def main(
                     "date": current_date,
                     "document_id": doc_id,
                     "document_name": doc["document_name"],
-                    "model_name": model_info["model_name"],
+                    "model_name": classifier_wandb_path,
                     "total_passages": len(rows),
                     "policy_mentions_detected": class_1,
                     "no_policy_mentions": len(rows) - class_1,
@@ -526,7 +548,6 @@ def _print_summary(results: list[dict]) -> None:
     table.add_column("Class", style="cyan", justify="center")
     table.add_column("Confidence", style="green", justify="right")
 
-    # Cap the table at a reasonable number of rows to keep output readable
     for r in results[:50]:
         display_text = r["text"][:80] + "..." if len(r["text"]) > 80 else r["text"]
         class_color = "green" if r["predicted_class"] == 1 else "red"
