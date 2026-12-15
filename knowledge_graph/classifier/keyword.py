@@ -1,5 +1,6 @@
 import re
 from datetime import datetime
+from typing import Any
 
 from knowledge_graph.classifier.classifier import Classifier, ZeroShotClassifier
 from knowledge_graph.concept import Concept
@@ -317,6 +318,13 @@ class KeywordClassifier(Classifier, ZeroShotClassifier):
         self.case_insensitive_negative_pattern = create_pattern(
             self.case_insensitive_negative_labels, case_sensitive=False
         )
+
+    def _init_args(self) -> dict[str, Any]:
+        """Return the constructor arguments, other than the concept, which rebuild this classifier."""
+        return {
+            "fold_subscripts": self.fold_subscripts,
+            "match_word_forms": self.match_word_forms,
+        }
 
     @property
     def id(self) -> ClassifierID:

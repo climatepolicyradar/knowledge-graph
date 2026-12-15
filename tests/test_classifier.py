@@ -899,13 +899,13 @@ def test_whether_match_options_ids_are_deterministic():
 
 @pytest.mark.xdist_group(name="classifier")
 def test_whether_a_relaxed_keyword_classifier_survives_a_pickle_round_trip(tmp_path):
-    """Classifiers are saved with plain pickle, including their compiled patterns."""
+    """Legacy pickles keep working, including their compiled patterns."""
     concept = Concept(wikibase_id=WikibaseID("Q123"), preferred_label="greenhouse gas")
     original = KeywordClassifier(concept, fold_subscripts=True, match_word_forms=True)
     text = "greenhouse gases and CO₂ were measured"
 
     path = tmp_path / "keyword_classifier.pickle"
-    original.save(path)
+    original._deprecated_save_using_pickle(path)
     loaded = Classifier.load(path)
 
     assert isinstance(loaded, KeywordClassifier)
@@ -939,7 +939,7 @@ def test_whether_keyword_classifiers_pickled_before_match_options_still_work(tmp
         del original.__dict__[attribute]
 
     path = tmp_path / "old_keyword_classifier.pickle"
-    original.save(path)
+    original._deprecated_save_using_pickle(path)
     loaded = Classifier.load(path)
 
     assert isinstance(loaded, KeywordClassifier)

@@ -521,7 +521,7 @@ async def train_classifier(
             version=next_version,
         )
         classifier_path.parent.mkdir(parents=True, exist_ok=True)
-        classifier.save(classifier_path)
+        classifier._deprecated_save_using_pickle(classifier_path)
         logger.info(f"Saved {classifier} to {classifier_path}")
 
         if track_and_upload:

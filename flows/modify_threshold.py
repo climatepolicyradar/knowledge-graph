@@ -99,7 +99,7 @@ def upload_modified_classifier_task(
     classifier_path.parent.mkdir(parents=True, exist_ok=True)
 
     move_model_to_cpu(classifier)
-    classifier.save(classifier_path)
+    classifier._deprecated_save_using_pickle(classifier_path)
 
     logger.info("Uploading to S3...")
     try:
