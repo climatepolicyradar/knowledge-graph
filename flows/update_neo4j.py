@@ -24,10 +24,10 @@ import boto3
 import botocore.exceptions
 import typer
 from botocore.exceptions import ClientError
-from cpr_sdk.ssm import get_aws_ssm_param
 from neomodel import db
 from prefect import flow
 
+from knowledge_graph.cloud import get_aws_ssm_param
 from knowledge_graph.graph_models import get_neo4j_session
 from knowledge_graph.utils import get_logger, iterate_batch
 from knowledge_graph.wikibase import WikibaseSession
