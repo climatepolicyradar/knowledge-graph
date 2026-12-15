@@ -68,7 +68,7 @@ def thread_texts(diff: IssueDiff, snapshot_uri: str) -> list[str]:
         )
         if len(issues) > MAX_ISSUES_PER_RULE:
             lines.append(
-                f"and {len(issues) - MAX_ISSUES_PER_RULE} more in "
+                f"and {len(issues) - MAX_ISSUES_PER_RULE} more new, all issues in "
                 f"{snapshot_uri}/issues.jsonl"
             )
         texts.append("\n".join(lines))

@@ -67,7 +67,7 @@ def test_thread_text_caps_at_20_per_rule():
 
     assert text.count("• ") == 20
     assert "Q019" in text and "Q020" not in text
-    assert "5 more" in text and "s3://b/p" in text
+    assert "and 5 more new, all issues in s3://b/p/issues.jsonl" in text
 
 
 def test_thread_text_orders_ids_numerically():
