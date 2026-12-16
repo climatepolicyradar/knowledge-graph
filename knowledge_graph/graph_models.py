@@ -1,5 +1,5 @@
 import os
-from time import sleep
+from time import monotonic, sleep
 
 from neo4j.exceptions import ServiceUnavailable
 from neomodel import (
@@ -20,6 +20,8 @@ from rich.console import Console
 from rich.progress import Progress
 
 console = Console()
+
+NEO4J_CONNECTION_TIMEOUT_SECONDS = 300
 
 
 def clear_neo4j_database_in_batches(batch_size=50_000, console: Console = console):
@@ -100,12 +102,16 @@ def get_neo4j_session(clear=False, console: Console = console):
 
 
 def wait_until_neo4j_is_live(console: Console = console):
+    """Wait for Neo4j to respond, raising ServiceUnavailable if it never does."""
+    deadline = monotonic() + NEO4J_CONNECTION_TIMEOUT_SECONDS
     while True:
         try:
             # run a simple query to check whether neo4j is live yet
             db.cypher_query("MATCH (n) RETURN n LIMIT 1")
             break
         except ServiceUnavailable:
+            if monotonic() >= deadline:
+                raise
             sleep(1)
             console.log("Connecting to neo4j...")
 
