@@ -96,7 +96,7 @@ async def test_flow_requires_bucket_outside_staging_and_production(
 
 
 @pytest.mark.asyncio
-async def test_flow_posts_once_then_stays_quiet(
+async def test_flow_does_not_repost_unchanged_issues(
     MockedWikibaseSession,
     mock_s3_async_client,
     bucket,
@@ -110,22 +110,22 @@ async def test_flow_posts_once_then_stays_quiet(
             bucket=bucket,
             enable_slack_notifications=True,
         )
-        first_run_posts = slack.chat_postMessage.call_count
+
+        # One summary, plus one thread reply for the one rule with issues
+        summary, thread = slack.chat_postMessage.call_args_list
+        assert summary.kwargs["channel"] == SLACK_CHANNEL == "alerts-concept-store"
+        assert "1 new" in summary.kwargs["text"]
+        assert thread.kwargs["thread_ts"] == "1"
+        assert "Q10" in thread.kwargs["text"]
+
+        # The same issue again, so nothing new to post
         await wikibase_export.fn(
             aws_env=AwsEnv.sandbox,
             wikibase_auth=auth,
             bucket=bucket,
             enable_slack_notifications=True,
         )
-
-    # One summary, plus one thread reply for the one rule with issues
-    assert first_run_posts == 2
-    summary, thread = slack.chat_postMessage.call_args_list
-    assert summary.kwargs["channel"] == SLACK_CHANNEL == "alerts-concept-store"
-    assert "1 new" in summary.kwargs["text"]
-    assert thread.kwargs["thread_ts"] == "1"
-    assert "Q10" in thread.kwargs["text"]
-    assert slack.chat_postMessage.call_count == first_run_posts
+        assert slack.chat_postMessage.call_count == 2
 
 
 @pytest.mark.asyncio
