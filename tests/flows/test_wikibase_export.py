@@ -2,12 +2,17 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
+from slack_sdk.errors import SlackApiError
 
-from flows.wikibase_export import wikibase_export
+from flows.wikibase_export import SLACK_CHANNEL, wikibase_export
 from knowledge_graph.cloud import AwsEnv
 from knowledge_graph.operations.wikibase_export.rules import Issue
 from knowledge_graph.operations.wikibase_export.snapshot import IncompleteCrawlError
-from knowledge_graph.operations.wikibase_export.store import PREFIX, read_current
+from knowledge_graph.operations.wikibase_export.store import (
+    PREFIX,
+    read_current,
+    read_reported_issues,
+)
 from knowledge_graph.wikibase import WikibaseAuth
 from tests.operations.wikibase_export.helpers import (
     get_json,
@@ -45,6 +50,20 @@ def issues_artifact():
         yield mock
 
 
+@pytest.fixture
+def slack():
+    client = AsyncMock()
+    client.chat_postMessage.return_value = {"ok": True, "ts": "1"}
+    with patch(
+        "flows.wikibase_export.get_slack_client", AsyncMock(return_value=client)
+    ):
+        yield client
+
+
+def one_issue(snapshot) -> list[Issue]:
+    return [Issue(entity_id="Q10", message="m")]
+
+
 async def snapshot_timestamps(s3, bucket: str) -> set[str]:
     keys = await list_keys(s3, bucket, f"{PREFIX}/snapshots/")
     return {key.split("/")[3] for key in keys}
@@ -52,7 +71,7 @@ async def snapshot_timestamps(s3, bucket: str) -> set[str]:
 
 @pytest.mark.asyncio
 async def test_flow_writes_snapshot_and_pointer(
-    MockedWikibaseSession, mock_s3_async_client, bucket, auth
+    MockedWikibaseSession, mock_s3_async_client, bucket, auth, slack
 ):
     await wikibase_export.fn(aws_env=AwsEnv.sandbox, wikibase_auth=auth, bucket=bucket)
 
@@ -64,6 +83,8 @@ async def test_flow_writes_snapshot_and_pointer(
         f"{PREFIX}/snapshots/{current.snapshot}/manifest.json",
     )
     assert manifest["counts"] == {"items": 10, "properties": 2, "redirects": 1}
+    slack.chat_postMessage.assert_not_called()
+    assert await read_reported_issues(mock_s3_async_client, bucket) is None
 
 
 @pytest.mark.asyncio
@@ -72,6 +93,68 @@ async def test_flow_requires_bucket_outside_staging_and_production(
 ):
     with pytest.raises(ValueError, match="no default bucket for sandbox"):
         await wikibase_export.fn(aws_env=AwsEnv.sandbox)
+
+
+@pytest.mark.asyncio
+async def test_flow_does_not_repost_unchanged_issues(
+    MockedWikibaseSession,
+    mock_s3_async_client,
+    bucket,
+    auth,
+    slack,
+):
+    with patch("flows.wikibase_export.RULES", [one_issue]):
+        await wikibase_export.fn(
+            aws_env=AwsEnv.sandbox,
+            wikibase_auth=auth,
+            bucket=bucket,
+            enable_slack_notifications=True,
+        )
+
+        # One summary, plus one thread reply for the one rule with issues
+        summary, thread = slack.chat_postMessage.call_args_list
+        assert summary.kwargs["channel"] == SLACK_CHANNEL == "alerts-concept-store"
+        assert "1 new" in summary.kwargs["text"]
+        assert thread.kwargs["thread_ts"] == "1"
+        assert "Q10" in thread.kwargs["text"]
+
+        # The same issue again, so nothing new to post
+        await wikibase_export.fn(
+            aws_env=AwsEnv.sandbox,
+            wikibase_auth=auth,
+            bucket=bucket,
+            enable_slack_notifications=True,
+        )
+        assert slack.chat_postMessage.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_flow_reposts_after_failed_slack_post(
+    MockedWikibaseSession,
+    mock_s3_async_client,
+    bucket,
+    auth,
+    slack,
+    manifest_artifact,
+    issues_artifact,
+):
+    slack.chat_postMessage.side_effect = SlackApiError(
+        "channel_not_found", {"ok": False, "error": "channel_not_found"}
+    )
+
+    with patch("flows.wikibase_export.RULES", [one_issue]):
+        with pytest.raises(SlackApiError):
+            await wikibase_export.fn(
+                aws_env=AwsEnv.sandbox,
+                wikibase_auth=auth,
+                bucket=bucket,
+                enable_slack_notifications=True,
+            )
+
+    assert await read_reported_issues(mock_s3_async_client, bucket) is None
+    assert await read_current(mock_s3_async_client, bucket) is not None
+    manifest_artifact.assert_awaited_once()
+    issues_artifact.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -132,6 +215,41 @@ async def test_flow_shows_the_manifest_as_an_artifact(
 
 
 @pytest.mark.asyncio
+async def test_flow_does_not_report_when_a_rule_raises(
+    MockedWikibaseSession,
+    mock_s3_async_client,
+    bucket,
+    auth,
+    slack,
+):
+    def broken_rule(snapshot):
+        raise ValueError("boom")
+
+    with patch("flows.wikibase_export.RULES", [one_issue]):
+        await wikibase_export.fn(
+            aws_env=AwsEnv.sandbox,
+            wikibase_auth=auth,
+            bucket=bucket,
+            enable_slack_notifications=True,
+        )
+    reported = await read_reported_issues(mock_s3_async_client, bucket)
+    posts = slack.chat_postMessage.call_count
+
+    # one_issue's rule now fails, which must not read as its issue being fixed
+    with patch("flows.wikibase_export.RULES", [broken_rule]):
+        with pytest.raises(RuntimeError, match="broken_rule"):
+            await wikibase_export.fn(
+                aws_env=AwsEnv.sandbox,
+                wikibase_auth=auth,
+                bucket=bucket,
+                enable_slack_notifications=True,
+            )
+
+    assert slack.chat_postMessage.call_count == posts
+    assert await read_reported_issues(mock_s3_async_client, bucket) == reported
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("bucket_name", [None, "cpr-cache", "cpr-staging-cache"])
 async def test_flow_refuses_another_wikibase_in_a_default_bucket(
     MockedWikibaseSession, auth, bucket_name
@@ -171,10 +289,7 @@ async def test_flow_holds_pointer_back_on_an_error_issue(
 async def test_flow_shows_the_issues_as_an_artifact(
     MockedWikibaseSession, mock_s3_async_client, bucket, auth, issues_artifact
 ):
-    def one_rule(snapshot) -> list[Issue]:
-        return [Issue(entity_id="Q10", message="m")]
-
-    with patch("flows.wikibase_export.RULES", [one_rule]):
+    with patch("flows.wikibase_export.RULES", [one_issue]):
         await wikibase_export.fn(
             aws_env=AwsEnv.sandbox, wikibase_auth=auth, bucket=bucket
         )
@@ -183,5 +298,5 @@ async def test_flow_shows_the_issues_as_an_artifact(
     artifact = issues_artifact.await_args.kwargs
     assert artifact["key"] == "wikibase-export-issues-sandbox"
     assert artifact["table"] == [
-        {"rule": "one_rule", "severity": "warning", "entity_id": "Q10", "message": "m"}
+        {"rule": "one_issue", "severity": "warning", "entity_id": "Q10", "message": "m"}
     ]
