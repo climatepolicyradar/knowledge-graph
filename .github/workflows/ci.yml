@@ -101,7 +101,8 @@ jobs:
       aws-env: sandbox
       # Skip inside the called workflow rather than with a job-level `if:` here, so the required
       # "Sandbox / deploy" check still reports (as skipped) instead of pending forever
-      skip: ${{ needs.changes.outputs.code != 'true' }}
+      # Dependabot PRs are skipped so that unreviewed upgrades aren't deployed
+      skip: ${{ needs.changes.outputs.code != 'true' || github.event.pull_request.user.login == 'dependabot[bot]' }}
     secrets:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID_SANDBOX }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY_SANDBOX }}
