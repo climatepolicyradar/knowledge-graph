@@ -36,3 +36,54 @@ updates:
     directory: /
     schedule:
       interval: monthly
+  - package-ecosystem: npm
+    commit-message:
+      prefix: feat
+      include: scope
+    groups:
+      all:
+        applies-to: version-updates
+        patterns:
+          - "*"
+    directory: /vibe-checker/webapp
+    schedule:
+      interval: monthly
+  - package-ecosystem: docker
+    commit-message:
+      prefix: feat
+      include: scope
+    groups:
+      all:
+        applies-to: version-updates
+        patterns:
+          - "*"
+    directory: /vibe-checker/webapp
+    schedule:
+      interval: monthly
+  - package-ecosystem: docker
+    commit-message:
+      prefix: feat
+      include: scope
+    groups:
+      all:
+        applies-to: version-updates
+        patterns:
+          - "*"
+    directory: /mcp
+    schedule:
+      interval: monthly
+  - package-ecosystem: pip
+    commit-message:
+      prefix: feat
+      include: scope
+    groups:
+      all:
+        applies-to: version-updates
+        patterns:
+          - "*"
+    directories:
+      - /mcp/infra
+      - /static_sites/concept_librarian/infra
+      - /static_sites/labelling_librarian/infra
+    schedule:
+      interval: monthly
