@@ -9,31 +9,31 @@
     "lint": "eslint"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.893.0",
-    "@aws-sdk/client-ssm": "^3.893.0",
-    "@aws-sdk/client-sts": "^3.893.0",
-    "@aws-sdk/credential-providers": "^3.893.0",
-    "@base-ui-components/react": "^1.0.0-beta.3",
-    "@tailwindcss/typography": "^0.5.18",
-    "js-yaml": "^4.1.0",
-    "material-symbols": "^0.36.0",
-    "next": "15.5.2",
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/client-ssm": "^3.1189.0",
+    "@aws-sdk/client-sts": "^3.1189.0",
+    "@aws-sdk/credential-providers": "^3.1189.0",
+    "@base-ui-components/react": "^1.0.0-rc.0",
+    "@tailwindcss/typography": "^0.5.20",
+    "js-yaml": "^5.6.0",
+    "material-symbols": "^0.51.0",
+    "next": "16.5.1",
     "node-cache": "^5.1.2",
-    "react": "19.1.0",
-    "react-dom": "19.1.0"
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3",
     "@tailwindcss/postcss": "^4",
     "@types/js-yaml": "^4.0.9",
-    "@types/node": "^20",
+    "@types/node": "^26",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "eslint": "^9",
-    "eslint-config-next": "15.5.2",
-    "prettier": "^3.6.2",
-    "prettier-plugin-tailwindcss": "^0.6.14",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.1",
+    "prettier": "^3.10.2",
+    "prettier-plugin-tailwindcss": "^0.8.1",
     "tailwindcss": "^4",
-    "typescript": "^5"
+    "typescript": "^7"
   }
 }
