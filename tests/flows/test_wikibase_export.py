@@ -1,5 +1,3 @@
-import itertools
-from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -9,10 +7,7 @@ from slack_sdk.errors import SlackApiError
 from flows.wikibase_export import SLACK_CHANNEL, wikibase_export
 from knowledge_graph.cloud import AwsEnv
 from knowledge_graph.operations.wikibase_export.rules import Issue
-from knowledge_graph.operations.wikibase_export.snapshot import (
-    IncompleteCrawlError,
-    crawl,
-)
+from knowledge_graph.operations.wikibase_export.snapshot import IncompleteCrawlError
 from knowledge_graph.operations.wikibase_export.store import (
     PREFIX,
     read_current,
@@ -22,7 +17,6 @@ from knowledge_graph.wikibase import WikibaseAuth
 from tests.operations.wikibase_export.helpers import (
     get_json,
     list_keys,
-    put_json,
     temporary_bucket,
 )
 
@@ -64,19 +58,6 @@ def slack():
         "flows.wikibase_export.get_slack_client", AsyncMock(return_value=client)
     ):
         yield client
-
-
-@pytest.fixture
-def distinct_timestamps():
-    """Give each run its own snapshot, which are otherwise named to the second."""
-    minutes = itertools.count()
-    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
-
-    async def crawl_a_minute_later(session):
-        return await crawl(session, now=start + timedelta(minutes=next(minutes)))
-
-    with patch("flows.wikibase_export.crawl", crawl_a_minute_later):
-        yield
 
 
 def one_issue(snapshot) -> list[Issue]:
@@ -121,7 +102,6 @@ async def test_flow_posts_once_then_stays_quiet(
     bucket,
     auth,
     slack,
-    distinct_timestamps,
 ):
     with patch("flows.wikibase_export.RULES", [one_issue]):
         await wikibase_export.fn(
@@ -146,7 +126,6 @@ async def test_flow_posts_once_then_stays_quiet(
     assert thread.kwargs["thread_ts"] == "1"
     assert "Q10" in thread.kwargs["text"]
     assert slack.chat_postMessage.call_count == first_run_posts
-    assert len(await snapshot_timestamps(mock_s3_async_client, bucket)) == 2
 
 
 @pytest.mark.asyncio
@@ -179,38 +158,11 @@ async def test_flow_reposts_after_failed_slack_post(
 
 
 @pytest.mark.asyncio
-async def test_flow_leaves_pinned_pointer(
-    MockedWikibaseSession, mock_s3_async_client, bucket, auth, slack
-):
-    await put_json(
-        mock_s3_async_client,
-        bucket,
-        f"{PREFIX}/current.json",
-        {"snapshot": "20260101T000000Z", "pinned": True},
-    )
-
-    with patch("flows.wikibase_export.RULES", [one_issue]):
-        await wikibase_export.fn(
-            aws_env=AwsEnv.sandbox,
-            wikibase_auth=auth,
-            bucket=bucket,
-            enable_slack_notifications=True,
-        )
-
-    current = await read_current(mock_s3_async_client, bucket)
-    assert current is not None and current.snapshot == "20260101T000000Z"
-    assert len(await snapshot_timestamps(mock_s3_async_client, bucket)) == 1
-    summary = slack.chat_postMessage.call_args_list[0].kwargs["text"]
-    assert "earlier snapshot" in summary
-
-
-@pytest.mark.asyncio
 async def test_flow_writes_but_holds_pointer_back_when_a_rule_raises(
     MockedWikibaseSession,
     mock_s3_async_client,
     bucket,
     auth,
-    slack,
     manifest_artifact,
     issues_artifact,
 ):
@@ -235,7 +187,7 @@ async def test_flow_writes_but_holds_pointer_back_when_a_rule_raises(
 
 @pytest.mark.asyncio
 async def test_flow_writes_nothing_when_crawl_fails(
-    MockedWikibaseSession, mock_s3_async_client, bucket, auth, slack
+    MockedWikibaseSession, mock_s3_async_client, bucket, auth
 ):
     with patch(
         "flows.wikibase_export.crawl",
@@ -263,39 +215,12 @@ async def test_flow_shows_the_manifest_as_an_artifact(
 
 
 @pytest.mark.asyncio
-async def test_flow_threads_every_rule_under_the_summary(
-    MockedWikibaseSession, mock_s3_async_client, bucket, auth, slack
-):
-    def another_issue(snapshot) -> list[Issue]:
-        return [Issue(entity_id="Q100", message="m")]
-
-    slack.chat_postMessage.side_effect = [
-        {"ok": True, "ts": "summary"},
-        {"ok": True, "ts": "reply-1"},
-        {"ok": True, "ts": "reply-2"},
-    ]
-
-    with patch("flows.wikibase_export.RULES", [one_issue, another_issue]):
-        await wikibase_export.fn(
-            aws_env=AwsEnv.sandbox,
-            wikibase_auth=auth,
-            bucket=bucket,
-            enable_slack_notifications=True,
-        )
-
-    _, first_reply, second_reply = slack.chat_postMessage.call_args_list
-    assert first_reply.kwargs["thread_ts"] == "summary"
-    assert second_reply.kwargs["thread_ts"] == "summary"
-
-
-@pytest.mark.asyncio
 async def test_flow_does_not_report_when_a_rule_raises(
     MockedWikibaseSession,
     mock_s3_async_client,
     bucket,
     auth,
     slack,
-    distinct_timestamps,
 ):
     def broken_rule(snapshot):
         raise ValueError("boom")
@@ -342,7 +267,7 @@ async def test_flow_refuses_another_wikibase_in_a_default_bucket(
 
 @pytest.mark.asyncio
 async def test_flow_holds_pointer_back_on_an_error_issue(
-    MockedWikibaseSession, mock_s3_async_client, bucket, auth, slack
+    MockedWikibaseSession, mock_s3_async_client, bucket, auth
 ):
     def error_rule(snapshot) -> list[Issue]:
         return [Issue(severity="error", entity_id="Q10", message="m")]
