@@ -9,7 +9,6 @@ from typing import Any, Iterable
 import httpx
 
 from knowledge_graph.classifier.large_language_model import (
-    DEFAULT_SYSTEM_PROMPT,
     LLMClassifier,
     LLMClassifierPrompt,
 )
@@ -32,6 +31,7 @@ from scripts.benchmarks.eval_set_autolabelling_experiment.config import (
     TEMPERATURE,
     console,
 )
+from scripts.benchmarks.legacy_prompt import LEGACY_SYSTEM_PROMPT
 
 EnsembleMember = tuple[str, int]
 """A single ensemble member, identified by (family key, random seed)."""
@@ -484,7 +484,7 @@ def build_member_classifier(concept: Concept, member: EnsembleMember) -> LLMClas
         concept=concept,
         model_name=FAMILIES[family],
         system_prompt_template=LLMClassifierPrompt(
-            system_prompt_template=DEFAULT_SYSTEM_PROMPT
+            system_prompt_template=LEGACY_SYSTEM_PROMPT
         ),
         random_seed=seed,
         temperature=TEMPERATURE,

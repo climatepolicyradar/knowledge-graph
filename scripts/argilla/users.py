@@ -17,11 +17,11 @@ import secrets
 
 import typer
 from argilla._models import Role
-from cpr_sdk.ssm import get_aws_ssm_param
 from rich.console import Console
 from rich.prompt import Prompt
 from rich.table import Table
 
+from knowledge_graph.cloud import get_aws_ssm_param
 from knowledge_graph.labelling import (
     ArgillaSession,
     ResourceAlreadyExistsError,

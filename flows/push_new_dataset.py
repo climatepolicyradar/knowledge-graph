@@ -6,6 +6,9 @@ from prefect import flow
 from pydantic import Field
 
 from flows.config import Config
+from knowledge_graph.classifier.large_language_model import (
+    build_llm_classifier_prompt_async,
+)
 from knowledge_graph.identifiers import WikibaseID
 from knowledge_graph.labelling import (
     ArgillaSession,
@@ -92,8 +95,9 @@ async def push_new_dataset(
 
     suggestion_model = None
     if prelabel_with_llm_ensemble:
+        prompt = await build_llm_classifier_prompt_async(concept, wikibase)
         suggestion_model = create_llm_ensemble_for_prelabelling_validation_dataset(
-            concept
+            concept, system_prompt_template=prompt
         )
         logger.info(
             f"Pre-labelling {len(labelled_passages)} passages with an ensemble of "

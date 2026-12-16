@@ -43,7 +43,6 @@ from flows.update_neo4j import update_concepts
 from flows.utils import Compute, JsonDict, get_prefect_job_variables
 from flows.vibe_check import vibe_check_inference
 from flows.vibe_check_generate_datasets import generate_vibe_checker_datasets
-from flows.wikibase_to_s3 import wikibase_to_s3
 from knowledge_graph.cloud import (
     PROJECT_NAME,
     AwsEnv,
@@ -315,18 +314,6 @@ async def main() -> None:
             AwsEnv.production: "0 8 * * MON-THU",
             AwsEnv.staging: "0 9 * * MON-THU",
             AwsEnv.sandbox: "0 10 * * MON-THU",
-        },
-    )
-
-    await create_deployment(
-        flow=wikibase_to_s3,
-        description="Upload concepts from Wikibase to S3",
-        # required for application topics in concepts-api
-        env_schedules={
-            AwsEnv.production: "0 9 * * TUE,THU",
-            AwsEnv.staging: "0 15 2 * *",
-            AwsEnv.sandbox: "0 15 1 * *",
-            # Not needed in labs
         },
     )
 

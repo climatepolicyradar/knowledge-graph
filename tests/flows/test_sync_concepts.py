@@ -94,7 +94,7 @@ def test_concepts_to_dataframe__output_columns_are_pinned(fully_populated_concep
     """
     df = concepts_to_dataframe([fully_populated_concept])
 
-    # classifier_ids and labelled_passages are deliberately excluded; id is a
+    # classifier_ids and labelled_passages and scope_notes are deliberately excluded; id is a
     # computed field and synced_at is added by concepts_to_dataframe.
     expected_columns = {
         "id",

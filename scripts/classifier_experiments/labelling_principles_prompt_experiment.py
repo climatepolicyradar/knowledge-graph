@@ -16,15 +16,13 @@ from pathlib import Path
 import typer
 import wandb
 
-from knowledge_graph.classifier.concept_store_prompt import (
-    LABELLING_PRINCIPLES_PAGE,
-    build_system_prompt_template,
-    labelling_principles_version,
-)
 from knowledge_graph.classifier.large_language_model import (
-    DEFAULT_LLM_CLASSIFIER_PROMPT,
+    LABELLING_PRINCIPLES_PAGE,
     LLMClassifier,
     LLMClassifierPrompt,
+    build_system_prompt_template,
+    format_scope_notes,
+    labelling_principles_version,
 )
 from knowledge_graph.cloud import AwsEnv, get_aws_ssm_param
 from knowledge_graph.config import WANDB_ENTITY
@@ -101,10 +99,7 @@ async def build_options() -> dict[str, tuple[LLMClassifierPrompt, str | None]]:
         + "\n",
         "D_page_rewritten": REWRITTEN_WIKITEXT.read_text(),
     }
-    options: dict[str, tuple[LLMClassifierPrompt, str | None]] = {
-        "A_current": (DEFAULT_LLM_CLASSIFIER_PROMPT, None),
-        "A2_current_rerun": (DEFAULT_LLM_CLASSIFIER_PROMPT, None),
-    }
+    options: dict[str, tuple[LLMClassifierPrompt, str | None]] = {}
     async with WikibaseSession() as wikibase:
         for name, wikitext in versions.items():
             text = await wikibase.render_wikitext_as_text_async(
@@ -140,7 +135,9 @@ def run(
         passages = c.labelled_passages
         if len(passages) > max_passages:
             passages = random.Random(SAMPLE_SEED).sample(passages, max_passages)
+        scope_notes = format_scope_notes(c.preferred_scope_notes)
         for option_name, (prompt, page_version) in options.items():
+            prompt = prompt.model_copy(update={"labelling_guidelines": scope_notes})
             classifier = LLMClassifier(
                 concept=c, model_name=MODEL_NAME, system_prompt_template=prompt
             )
@@ -160,6 +157,7 @@ def run(
                     "n_eval_passages": len(passages),
                     "eval_sample_seed": SAMPLE_SEED,
                     "page_version": page_version,
+                    "n_preferred_scope_notes": len(c.preferred_scope_notes),
                 },
             ) as wandb_run:
                 # The exact prompt sent, so every run records which page text it used

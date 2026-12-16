@@ -12,6 +12,11 @@
       - **Successful documents**: 1
       - **Failed documents**: 0
       - **Unknown failures**: 0
+      
+      ## Energy (classifier step)
+      - **Total**: 0.001000 kWh, 0.000500 kgCO2e, 0.000000 L water
+      - **Local compute**: 0.001000 kWh over 2.0s
+      - **LLM**: 0.000000 kWh from 0 requests
   
     ''',
   )
@@ -29,6 +34,11 @@
       - **Successful documents**: 0
       - **Failed documents**: 0
       - **Unknown failures**: 0
+      
+      ## Energy (classifier step)
+      - **Total**: 0.001000 kWh, 0.000500 kgCO2e, 0.000000 L water
+      - **Local compute**: 0.001000 kWh over 2.0s
+      - **LLM**: 0.000000 kWh from 0 requests
   
     ''',
   )
@@ -46,6 +56,11 @@
       - **Successful documents**: 0
       - **Failed documents**: 2
       - **Unknown failures**: 0
+      
+      ## Energy (classifier step)
+      - **Total**: 0.001000 kWh, 0.000500 kgCO2e, 0.000000 L water
+      - **Local compute**: 0.001000 kWh over 2.0s
+      - **LLM**: 0.000000 kWh from 0 requests
   
     ''',
   )

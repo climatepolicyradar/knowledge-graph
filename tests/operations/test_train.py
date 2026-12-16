@@ -3,14 +3,16 @@ import os
 import threading
 import time
 from pathlib import Path
-from unittest.mock import ANY, MagicMock, Mock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from wandb.errors.errors import CommError
 
 from knowledge_graph.classifier import ModelPath
+from knowledge_graph.classifier.large_language_model import LLMClassifierPrompt
 from knowledge_graph.classifier.targets import TargetClassifier
 from knowledge_graph.cloud import AwsEnv, Namespace
+from knowledge_graph.concept import Concept
 from knowledge_graph.config import wandb_model_artifact_filename
 from knowledge_graph.identifiers import ClassifierID, WikibaseID
 from knowledge_graph.labelled_passage import LabelledPassage
@@ -950,3 +952,42 @@ def test_train_classifier_never_has_two_wandb_runs_active_at_once(tmp_path):
         f"{max_active} W&B runs were active at once; concurrent runs in one process "
         "share a single run object and corrupt each other"
     )
+
+
+@pytest.mark.asyncio
+async def test_run_training_builds_llm_prompt_from_concept_store():
+    concept = Concept(
+        preferred_label="permits and licenses", wikibase_id=WikibaseID("Q1283")
+    )
+    prompt = LLMClassifierPrompt(system_prompt_template="{concept_description}")
+    with (
+        patch(
+            "knowledge_graph.operations.train.get_concept_async",
+            new_callable=AsyncMock,
+            return_value=concept,
+        ),
+        patch("knowledge_graph.operations.train.WikibaseSession"),
+        patch(
+            "knowledge_graph.operations.train.build_llm_classifier_prompt_async",
+            new_callable=AsyncMock,
+            return_value=prompt,
+        ) as mock_build,
+        patch(
+            "knowledge_graph.operations.train.ClassifierFactory.create"
+        ) as mock_create,
+        patch(
+            "knowledge_graph.operations.train.train_classifier", new_callable=AsyncMock
+        ),
+        patch("knowledge_graph.operations.train.validate_params"),
+    ):
+        mock_create.return_value.model_name = "local-model"
+        await run_training(
+            wikibase_id=WikibaseID("Q1283"),
+            track_and_upload=False,
+            aws_env=AwsEnv.labs,
+            classifier_type="LLMClassifier",
+        )
+
+    mock_build.assert_awaited_once()
+    kwargs = mock_create.call_args.kwargs["classifier_kwargs"]
+    assert kwargs["system_prompt_template"] is prompt

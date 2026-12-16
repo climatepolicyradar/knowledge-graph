@@ -6,9 +6,10 @@ document is already in CCLW.
 
 The pipeline has three stages:
 
-1. **BERT passage filter** (`predict.py`). A fine-tuned
-   [ModernBERT-base](https://huggingface.co/answerdotai/ModernBERT-base) binary
-   classifier scores every passage for whether it mentions a document.
+1. **BERT passage filter** (`predict.py`). The classifier for
+   [Q2994](https://climatepolicyradar.wikibase.cloud/wiki/Item:Q2994), a fine-tuned
+   [ModernBERT-base](https://huggingface.co/answerdotai/ModernBERT-base), scores every
+   passage for whether it mentions a document.
 2. **Filter and de-duplicate** (`mentions.py filter`). Keep passages above the
    threshold, and collapse repeated boilerplate within each document.
 3. **LLM span extraction** (`mentions.py extract`). An LLM marks up each mention,
@@ -16,12 +17,13 @@ The pipeline has three stages:
 
 `deliverable.py` then flags exclusions and writes the workbook.
 
-The BERT weights live in `s3://policy-mentions-classifier/models` and are downloaded into
-`./models/` on first run. If S3 access fails, unzip a copy of `models.zip` so that
-`models/model.safetensors` sits at the top level of that folder.
+The BERT is a standard `BertBasedClassifier`, registered in W&B as
+`climatepolicyradar/Q2994/a53kkr4y:v0`. `scripts/import_document_mentions_bert.py`
+created it from the original weights in `s3://policy-mentions-classifier/models`. To run
+a different version, pass `--classifier-wandb-path` to `predict.py`.
 
-This is a self-contained experiment. It does **not** follow the
-`knowledge_graph/classifier/` patterns.
+Stages 2 and 3 are specific to this experiment and aren't part of the main classifier
+infrastructure.
 
 ## Setup
 
@@ -29,6 +31,9 @@ This is a self-contained experiment. It does **not** follow the
 just install-transformers   # one-time: installs the torch + transformers extra
 ```
 
+- **W&B and AWS.** `predict.py` downloads the classifier through W&B from the production
+  S3 bucket. Run `wandb login` and `aws sso login --profile prod`, then set
+  `AWS_PROFILE=prod`.
 - **Snowflake.** Passages are read from Snowflake via the `local_dev` connection in
   `~/.snowflake/connections.toml` (or `config.toml`), as in `scripts/build_dataset.py`.
 - **LLM.** The default model is `openrouter:openai/gpt-4.1-mini`. If
@@ -72,6 +77,16 @@ You can still classify ad-hoc documents with `--document-id <id>` or
 `--document-slug <slug>` (both repeatable). `predict.py` also writes one CSV per
 document to `data/policy-mentions-classifier/outputs/<slug>.csv`.
 
+### Reading the inference pipeline's inputs
+
+Pass `--source pipeline` to `predict.py` to read the S3 files that the inference pipeline
+runs on (`s3://cpr-prod-data-pipeline-cache/embeddings_input_v2`) instead of Snowflake.
+This doesn't need a Snowflake connection, and uses the pipeline's own passage selection:
+tables, figures and page numbers are skipped, and short passages are kept.
+
+It only works with document IDs, and the files have no document metadata. The document
+name, URL and geography are left empty, so use Snowflake if you need the full workbook.
+
 ## Outputs
 
 `deliverable.py` writes `BTR_NDC_mentions_<YYYY-MM-DD>.xlsx` with these tabs:
@@ -114,11 +129,12 @@ LLM: most NDC and BTR passages contain a keyword somewhere.
 `predict.py` marks `predicted_class = 1` when `class_1_prob >= 0.5`. BERT is only a
 cost filter ahead of the LLM, so the threshold favours recall. `class_1_prob` is
 always kept, so `mentions.py filter --threshold` can change it without re-running
-BERT.
+BERT. The registered classifier's own threshold is 0.75, because it runs without the LLM
+stage in the main pipeline; `predict.py` doesn't use it.
 
 ## Notes
 
-- Passages come from `PRODUCTION.PUBLISHED.PASSAGES` in reading order (`IDX`).
+- By default, passages come from `PRODUCTION.PUBLISHED.PASSAGES` in reading order (`IDX`).
   `passage_id` is the table's `ID`, `text_block_id` is the `IDX`, and `page_numbers`
   is `PAGE_NUMBERS`, which is 0-indexed.
 - Device is chosen automatically: CUDA, then Apple Silicon MPS, then CPU. If an op

@@ -9,10 +9,6 @@ labelling can be automated, semi-automated, or not automated.
 Two families at opus-level sizing, five seeds each at ``temperature=0.7``. Every member's
 predictions are cached to disk *per passage*, so we can compose ensembles later.
 
-Concepts get ``DEFAULT_SYSTEM_PROMPT`` plus whatever is in the concept store — the tuned
-labelling guidelines in ``scripts/custom_concept_training/configs/`` are not applied,
-because eval-set labelling happens before prompt development.
-
 Different ensembling methods are used at the passage- and span-level:
 
 - passage level — the ensemble is positive if a majority of members are.

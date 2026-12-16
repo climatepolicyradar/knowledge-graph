@@ -4,11 +4,10 @@ CLI wrapper for the sample operation.
 The reusable, Prefect-free logic (`run_sampling`) lives in
 `knowledge_graph.operations.sample` and is imported directly by the sampling flow. This
 module only adds the Typer command run with `uv run python scripts/sample.py`, which loads the dataset from
-local disk and resolves the optional `--from-yaml-config` before calling `run_sampling`.
+local disk before calling `run_sampling`.
 """
 
 import os
-from pathlib import Path
 from typing import Annotated
 
 import click
@@ -18,7 +17,6 @@ import typer
 from knowledge_graph.config import processed_data_dir
 from knowledge_graph.identifiers import WikibaseID
 from knowledge_graph.operations.sample import CORPUS_TYPES, run_sampling
-from knowledge_graph.operations.train import resolve_config_inputs
 from knowledge_graph.utils import get_logger, parse_kwargs_from_strings
 
 app = typer.Typer()
@@ -27,12 +25,12 @@ app = typer.Typer()
 @app.command()
 def main(
     wikibase_id: Annotated[
-        WikibaseID | None,
+        WikibaseID,
         typer.Option(
-            help="The Wikibase ID of the concept to sample passages for. Required unless --from-yaml-config is given.",
+            help="The Wikibase ID of the concept to sample passages for.",
             parser=WikibaseID,
         ),
-    ] = None,
+    ],
     sample_size: int = typer.Option(130, help="The number of passages to sample"),
     min_negative_proportion: float = typer.Option(
         0.1, help="The minimum proportion of negative samples to take"
@@ -81,27 +79,10 @@ def main(
             help="Concept property overrides in key=value format. Can be specified multiple times.",
         ),
     ] = None,
-    from_yaml_config: Annotated[
-        Path | None,
-        typer.Option(
-            help="Whether to use custom-classifier YAML config.",
-        ),
-    ] = None,
 ):
     logger = get_logger()
 
-    wikibase_id, cfg = resolve_config_inputs(wikibase_id, from_yaml_config)
-    if cfg is not None:
-        concept_overrides = cfg.concept_overrides.as_overrides()
-        dataset_name = cfg.sampling.dataset_name
-        sample_size = cfg.sampling.sample_size
-        min_negative_proportion = cfg.sampling.min_negative_proportion
-        max_negative_proportion = cfg.sampling.max_negative_proportion
-        corpus_types_include = cfg.sampling.corpus_types_include
-        corpus_types_exclude = cfg.sampling.corpus_types_exclude
-        max_size_to_sample_from = cfg.sampling.max_size_to_sample_from
-    else:
-        concept_overrides = parse_kwargs_from_strings(concept_override)
+    concept_overrides = parse_kwargs_from_strings(concept_override)
 
     if dataset_name == "balanced":
         dataset_filename = "sampled_dataset.feather"

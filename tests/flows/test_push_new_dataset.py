@@ -31,6 +31,10 @@ def patched_push_dependencies(labelled_passages, mock_concept, test_config):
         patch(
             "flows.push_new_dataset.create_llm_ensemble_for_prelabelling_validation_dataset"
         ) as mock_create_ensemble,
+        patch(
+            "flows.push_new_dataset.build_llm_classifier_prompt_async",
+            new_callable=AsyncMock,
+        ) as mock_build_prompt,
     ):
         mock_load.return_value = labelled_passages
         mock_config_cls.create = AsyncMock(return_value=test_config)
@@ -49,6 +53,7 @@ def patched_push_dependencies(labelled_passages, mock_concept, test_config):
             "argilla_cls": mock_argilla_cls,
             "wikibase_cls": mock_wikibase_cls,
             "create_ensemble": mock_create_ensemble,
+            "build_prompt": mock_build_prompt,
         }
 
 
@@ -168,7 +173,10 @@ async def test_push_new_dataset_prelabels_with_an_llm_ensemble_by_default(
     )
 
     create_ensemble = patched_push_dependencies["create_ensemble"]
-    create_ensemble.assert_called_once_with(mock_concept)
+    create_ensemble.assert_called_once_with(
+        mock_concept,
+        system_prompt_template=patched_push_dependencies["build_prompt"].return_value,
+    )
 
     call_kwargs = patched_push_dependencies[
         "argilla"

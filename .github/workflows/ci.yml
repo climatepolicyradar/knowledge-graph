@@ -23,7 +23,7 @@ jobs:
     outputs:
       code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' }}
     steps:
-      - uses: dorny/paths-filter@v3
+      - uses: dorny/paths-filter@v4
         id: filter
         if: github.event_name == 'pull_request'
         with:
@@ -40,7 +40,7 @@ jobs:
     name: "Lint"
     steps:
       - name: Check out repository code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           lfs: true
 
@@ -53,7 +53,7 @@ jobs:
         run: pipx install rust-just
 
       - name: Install python or load from cache with dependencies
-        uses: actions/setup-python@v6.2.0
+        uses: actions/setup-python@v7.1.0
         with:
           python-version-file: pyproject.toml
 
@@ -70,7 +70,7 @@ jobs:
     name: "Test"
     steps:
       - name: Check out repository code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           lfs: true
 
@@ -83,7 +83,7 @@ jobs:
         run: pipx install rust-just
 
       - name: Install python or load from cache with dependencies
-        uses: actions/setup-python@v6.2.0
+        uses: actions/setup-python@v7.1.0
         with:
           python-version-file: pyproject.toml
 
@@ -101,7 +101,8 @@ jobs:
       aws-env: sandbox
       # Skip inside the called workflow rather than with a job-level `if:` here, so the required
       # "Sandbox / deploy" check still reports (as skipped) instead of pending forever
-      skip: ${{ needs.changes.outputs.code != 'true' }}
+      # Dependabot PRs are skipped so that unreviewed upgrades aren't deployed
+      skip: ${{ needs.changes.outputs.code != 'true' || github.event.pull_request.user.login == 'dependabot[bot]' }}
     secrets:
       AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID_SANDBOX }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY_SANDBOX }}

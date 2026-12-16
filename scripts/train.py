@@ -9,7 +9,6 @@ dispatch to the remote `train-on-cpu` / `train-on-gpu` Prefect deployments.
 
 import asyncio
 from enum import Enum
-from pathlib import Path
 from typing import Annotated, Optional
 
 import typer
@@ -20,12 +19,8 @@ from flows.utils import get_flow_run_ui_url
 from knowledge_graph.classifier import Classifier
 from knowledge_graph.cloud import AwsEnv, generate_deployment_name
 from knowledge_graph.identifiers import WikibaseID
-from knowledge_graph.operations.train import (
-    resolve_config_inputs,
-    run_training,
-)
+from knowledge_graph.operations.train import run_training
 from knowledge_graph.utils import get_logger, parse_kwargs_from_strings
-from knowledge_graph.wikibase import WikibaseSession
 
 app = typer.Typer()
 
@@ -48,18 +43,12 @@ _REMOTE_FLOW_NAMES: dict["ComputeTarget", str] = {
 @app.command()
 def main(
     wikibase_id: Annotated[
-        WikibaseID | None,
+        WikibaseID,
         typer.Option(
-            help="The Wikibase ID to train. Required unless --from-yaml-config is given.",
+            help="The Wikibase ID to train.",
             parser=WikibaseID,
         ),
-    ] = None,
-    from_yaml_config: Annotated[
-        Path | None,
-        typer.Option(
-            help="Whether to use custom-classifier YAML config.",
-        ),
-    ] = None,
+    ],
     track_and_upload: Annotated[
         bool,
         typer.Option(
@@ -129,8 +118,6 @@ def main(
 
     :param wikibase_id: The Wikibase ID of the concept classifier to train.
     :type wikibase_id: WikibaseID
-    :param from_yaml_config: Whether to use custom-classifier YAML config
-    :type from_yaml_config: path
     :param track_and_upload: Whether to track the training run with Weights & Biases. Includes uploading the model artifact to S3.
     :type track_and_upload: bool
     :param aws_env: The AWS environment to use for S3 uploads.
@@ -154,37 +141,6 @@ def main(
 
     classifier_kwargs = parse_kwargs_from_strings(classifier_override)
     concept_overrides = parse_kwargs_from_strings(concept_override)
-    wikibase_id, cfg = resolve_config_inputs(wikibase_id, from_yaml_config)
-    if cfg is not None:
-        concept_overrides = cfg.concept_overrides.as_overrides()
-        if classifier_type == "LLMClassifier":
-            if cfg.llm is None:
-                raise typer.BadParameter(
-                    f"{from_yaml_config} has no 'llm' section, which "
-                    "--classifier-type LLMClassifier requires."
-                )
-            related = cfg.llm.related_definitions
-            session = WikibaseSession() if related else None
-            defs = (
-                {
-                    wid: (session.get_concept(wid).definition or "")
-                    for wid in set(related)
-                }
-                if session
-                else {}
-            )
-            classifier_kwargs = cfg.llm.to_classifier_kwargs(definitions=defs)
-        elif classifier_type == "BertBasedClassifier":
-            classifier_kwargs = cfg.bert.to_classifier_kwargs()
-            training_data_wandb_path = cfg.bert.training_data_wandb_path
-            limit_training_samples = cfg.bert.limit_training_samples
-        elif classifier_type == "KeywordClassifier":
-            classifier_kwargs = cfg.keyword.to_classifier_kwargs()
-        else:
-            raise typer.BadParameter(
-                "--classifier-type must be LLMClassifier, BertBasedClassifier or "
-                "KeywordClassifier"
-            )
 
     if compute is not ComputeTarget.local:
         flow_name = _REMOTE_FLOW_NAMES[compute]

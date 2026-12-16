@@ -12,7 +12,7 @@ from typing import (
     TypeVar,
 )
 
-from cpr_sdk.s3 import _s3_object_read_text
+import boto3
 from pydantic import BaseModel, PositiveInt
 from types_aiobotocore_s3.client import S3Client
 
@@ -82,11 +82,18 @@ async def s3_copy_file(s3: S3Client, source: S3Uri, target: S3Uri) -> None:
     )
 
 
+def _read_s3_object_text(s3_path: str) -> str:
+    """Read an S3 object's body as UTF-8 text."""
+    s3_uri = S3Uri.from_s3_path(s3_path)
+    response = boto3.client("s3").get_object(Bucket=s3_uri.bucket, Key=s3_uri.key)
+    return response["Body"].read().decode("utf-8")
+
+
 def load_labelled_passages_by_uri(
     document_object_uri: DocumentObjectUri,
 ) -> list[LabelledPassage]:
     """Load and transforms the S3 object's body into LabelledPassages objects."""
-    object_json = json.loads(_s3_object_read_text(s3_path=document_object_uri))
+    object_json = json.loads(_read_s3_object_text(document_object_uri))
     if len(object_json) == 0:
         return []
 

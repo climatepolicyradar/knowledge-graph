@@ -7,9 +7,10 @@ Energy cost estimation for classifier training.
 """
 
 import math
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
+from typing import Any
 
 import httpx
 from codecarbon import EmissionsTracker, OfflineEmissionsTracker
@@ -134,6 +135,11 @@ class EnergyReport:
             "total_water_l": self.total_water_l,
         }
 
+    @classmethod
+    def from_dict(cls, d: Mapping[str, Any]) -> "EnergyReport":
+        """Rebuild a report from a dict, ignoring extra keys; missing fields are 0"""
+        return cls(**{f.name: d.get(f.name, 0) for f in fields(cls)})
+
     def log(self, run: Run | None, phase: str, n_passages: int | None = None) -> None:
         """Log to the console, and to the W&B run summary if a run is given."""
         metrics = self.to_dict()
@@ -145,11 +151,9 @@ class EnergyReport:
         get_logger().info(
             f"⚡ {phase} energy: {self.total_kwh:.6f} kWh, "
             f"{self.total_kgco2e:.6f} kgCO2e, {self.total_water_l:.6f} L water "
-            f"{self.total_kgco2e:.6f} kgCO2e "
-            f"(local {self.local_kwh:.6f} kWh / {self.local_kgco2e:.6f} kgCO2e "
-            f"over {self.duration_s:.1f}s, "
-            f"LLM {self.llm_kwh:.6f} kWh / {self.llm_kgco2e:.6f} kgCO2e "
-            f"from {self.llm_requests} requests, "
+            f"(local {self.local_kwh:.6f} kWh / {self.local_kgco2e:.6f} kgCO2e / "
+            f"{self.local_water_l:.6f} L over {self.duration_s:.1f}s, "
+            f"LLM {self.llm_kwh:.6f} kWh / {self.llm_kgco2e:.6f} kgCO2e / "
             f"{self.llm_water_l:.6f} L from {self.llm_requests} requests, "
             f"{self.llm_requests_not_estimated} not estimated)"
         )

@@ -378,6 +378,46 @@ def test_wikibase__parse_entity_without_aliases(MockedWikibaseSession):
     assert concept.alternative_labels == []
 
 
+def test_wikibase__parse_entity_reads_scope_notes_with_ranks(MockedWikibaseSession):
+    wikibase = MockedWikibaseSession()
+    property_id = wikibase.scope_note_property_id
+
+    def scope_note(text: str, rank: str) -> dict:
+        return {
+            "rank": rank,
+            "mainsnak": {
+                "snaktype": "value",
+                "property": property_id,
+                "datavalue": {"value": text, "type": "string"},
+            },
+        }
+
+    concept = wikibase._parse_wikibase_entity(
+        WikibaseID("Q1283"),
+        {
+            "labels": {"en": {"language": "en", "value": "permits and licenses"}},
+            "claims": {
+                property_id: [
+                    scope_note("INCLUDE: Issuing a permit.", "preferred"),
+                    scope_note("EXCLUDE: An old rule.", "deprecated"),
+                    scope_note("NOTE: A rule being tested.", "normal"),
+                    {
+                        "rank": "preferred",
+                        "mainsnak": {"snaktype": "novalue", "property": property_id},
+                    },
+                ]
+            },
+        },
+    )
+
+    assert concept.scope_notes == [
+        (StatementRank.PREFERRED, "INCLUDE: Issuing a permit."),
+        (StatementRank.DEPRECATED, "EXCLUDE: An old rule."),
+        (StatementRank.NORMAL, "NOTE: A rule being tested."),
+    ]
+    assert concept.preferred_scope_notes == ["INCLUDE: Issuing a permit."]
+
+
 def test_wikibase__add_claim(MockedWikibaseSession):
     wikibase = MockedWikibaseSession()
     # Should not raise

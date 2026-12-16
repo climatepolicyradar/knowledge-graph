@@ -79,6 +79,14 @@ class Concept(BaseModel):
             "each paired with its Wikibase statement rank"
         ),
     )
+    scope_notes: list[tuple[StatementRank, str]] = Field(
+        default_factory=list,
+        description=(
+            "Scope notes for this concept (Wikibase property P21), each paired with its "
+            "Wikibase statement rank. Only preferred scope notes are used in LLM "
+            "classifier prompts."
+        ),
+    )
     recursive_subconcept_of: Optional[list[WikibaseID]] = Field(
         default=None,
         description="List of all parent concept IDs, recursively up the hierarchy",
@@ -188,6 +196,13 @@ class Concept(BaseModel):
     def all_labels(self) -> list[str]:
         """Return a list of all unique labels for the concept"""
         return list(set([self.preferred_label] + self.alternative_labels))
+
+    @property
+    def preferred_scope_notes(self) -> list[str]:
+        """The preferred scope notes: the current concept-specific labelling guidance."""
+        return [
+            text for rank, text in self.scope_notes if rank == StatementRank.PREFERRED
+        ]
 
     def to_markdown(
         self,

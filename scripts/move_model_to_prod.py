@@ -36,6 +36,7 @@ from knowledge_graph.identifiers import WikibaseID
 from knowledge_graph.operations.train import (
     StorageUpload,
     get_next_version,
+    move_model_to_cpu,
     upload_model_artifact,
 )
 from knowledge_graph.wandb_helpers import load_classifier_from_wandb
@@ -192,6 +193,7 @@ def main(
     )
     console.log(f"Saving classifier to {classifier_path}...")
     classifier_path.parent.mkdir(parents=True, exist_ok=True)
+    move_model_to_cpu(classifier)
     classifier.save(classifier_path)
 
     # Upload to target environment S3

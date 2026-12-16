@@ -11,7 +11,7 @@ import random
 import threading
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, overload
+from typing import Any
 
 import torch
 import typer
@@ -27,6 +27,10 @@ from knowledge_graph.classifier import (
     get_local_classifier_path,
 )
 from knowledge_graph.classifier.bert_based import BertBasedClassifier
+from knowledge_graph.classifier.large_language_model import (
+    LLMClassifierPrompt,
+    build_llm_classifier_prompt_async,
+)
 from knowledge_graph.cloud import (
     AwsEnv,
     ComputeEnvironment,
@@ -36,7 +40,6 @@ from knowledge_graph.cloud import (
     is_logged_in,
 )
 from knowledge_graph.config import WANDB_ENTITY, wandb_model_artifact_filename
-from knowledge_graph.custom_classifier_config import CustomClassifierConfig
 from knowledge_graph.energy import EnergyReport, track_compute_energy_usage
 from knowledge_graph.identifiers import WikibaseID
 from knowledge_graph.labelled_passage import LabelledPassage
@@ -50,7 +53,9 @@ from knowledge_graph.wandb_helpers import (
     load_labelled_passages_from_wandb,
     log_labelled_passages_artifact_to_wandb_run,
 )
-from knowledge_graph.wikibase import WikibaseConfig
+from knowledge_graph.wikibase import WikibaseConfig, WikibaseSession
+
+LLM_CLASSIFIER_TYPES = {"LLMClassifier", "LocalLLMClassifier", "AutoLLMClassifier"}
 
 # Only one W&B run may be active per process at a time. `wandb.init()` returns the
 # previously active run rather than creating a new one when one is already active
@@ -60,42 +65,6 @@ from knowledge_graph.wikibase import WikibaseConfig
 # to finish that run then breaks the others: their model artifacts are filed under the
 # wrong project and their commits fail with "context canceled".
 _wandb_run_lock = threading.Lock()
-
-
-# --wikibase-id given, --from-yaml-config not used  ->  no config returned
-@overload
-def resolve_config_inputs(
-    wikibase_id: WikibaseID, from_yaml_config: None
-) -> tuple[WikibaseID, None]: ...
-
-
-# --from-yaml-config given, --wikibase-id not used  ->  a config is returned
-@overload
-def resolve_config_inputs(
-    wikibase_id: None, from_yaml_config: Path
-) -> tuple[WikibaseID, CustomClassifierConfig]: ...
-
-
-# main() hands in two *optional* values, which matches neither strict overload above
-@overload
-def resolve_config_inputs(
-    wikibase_id: WikibaseID | None, from_yaml_config: Path | None
-) -> tuple[WikibaseID, CustomClassifierConfig | None]: ...
-
-
-def resolve_config_inputs(
-    wikibase_id: WikibaseID | None,
-    from_yaml_config: Path | None,
-) -> tuple[WikibaseID, CustomClassifierConfig | None]:
-    """Enforce --wikibase-id OR --from-yaml-config and load the config when given."""
-    if from_yaml_config is not None and wikibase_id is not None:
-        raise typer.BadParameter("Pass --wikibase-id OR --from-yaml-config, not both.")
-    if from_yaml_config is not None:
-        cfg = CustomClassifierConfig.from_yaml(from_yaml_config)
-        return cfg.wikibase_id, cfg
-    if wikibase_id is None:
-        raise typer.BadParameter("Provide --wikibase-id or --from-yaml-config.")
-    return wikibase_id, None
 
 
 def validate_params(track_and_upload: bool, aws_env: AwsEnv) -> None:
@@ -660,6 +629,29 @@ async def run_training(
             else:
                 logger.warning(f"  ⚠️  Warning: concept has no attribute '{key}'")
 
+    if classifier_type in LLM_CLASSIFIER_TYPES and "system_prompt_template" not in (
+        classifier_kwargs or {}
+    ):
+        wikibase = (
+            WikibaseSession(
+                username=wikibase_config.username,
+                password=wikibase_config.password.get_secret_value(),
+                url=wikibase_config.url,
+            )
+            if wikibase_config
+            else WikibaseSession()
+        )
+        prompt = await build_llm_classifier_prompt_async(concept, wikibase)
+        classifier_kwargs = {
+            **(classifier_kwargs or {}),
+            "system_prompt_template": prompt,
+        }
+        logger.info(
+            f"📝 Built the LLM prompt from the concept store: labelling principles version "
+            f"{prompt.principles_version}, "
+            f"{len(concept.preferred_scope_notes)} preferred scope notes"
+        )
+
     # Fetch labelled passages from W&B if specified
     labelled_passages = None
     if training_data_wandb_path:
@@ -692,6 +684,14 @@ async def run_training(
         "classifier_kwargs": classifier_kwargs,
         "concept_overrides": concept_overrides,
     }
+    prompt_template = (classifier_kwargs or {}).get("system_prompt_template")
+    if isinstance(prompt_template, LLMClassifierPrompt):
+        extra_wandb_config["labelling_principles_version"] = (
+            prompt_template.principles_version
+        )
+        extra_wandb_config["n_preferred_scope_notes"] = len(
+            concept.preferred_scope_notes
+        )
     if training_data_wandb_path:
         extra_wandb_config["training_data_wandb_path"] = training_data_wandb_path
     if limit_training_samples is not None:

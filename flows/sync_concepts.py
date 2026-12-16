@@ -3,7 +3,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import polars as pl
-from cpr_sdk.ssm import get_aws_ssm_param
 from prefect import flow, task
 from pydantic import AnyHttpUrl, SecretStr
 
@@ -11,7 +10,7 @@ from flows.utils import (
     S3Uri,
     SlackNotify,
 )
-from knowledge_graph.cloud import AwsEnv
+from knowledge_graph.cloud import AwsEnv, get_aws_ssm_param
 from knowledge_graph.concept import Concept
 from knowledge_graph.utils import get_logger
 from knowledge_graph.wikibase import WikibaseAuth, WikibaseSession
@@ -34,7 +33,8 @@ def concepts_to_dataframe(concepts: list[Concept]) -> pl.DataFrame:
     df = pl.DataFrame(
         [
             concept.model_dump(
-                exclude={"labelled_passages", "classifier_ids"}, mode="python"
+                exclude={"labelled_passages", "classifier_ids", "scope_notes"},
+                mode="python",
             )
             for concept in concepts
         ]

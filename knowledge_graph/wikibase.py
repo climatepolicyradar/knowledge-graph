@@ -107,6 +107,9 @@ class WikibaseSession:
     classifier_id_property_id: Final[str] = os.getenv(
         "WIKIBASE_CLASSIFIER_ID_PROPERTY_ID", "P20"
     )
+    scope_note_property_id: Final[str] = os.getenv(
+        "WIKIBASE_SCOPE_NOTE_PROPERTY_ID", "P21"
+    )
     wikidata_id_property_id: Final[str] = os.getenv(
         "WIKIBASE_WIKIDATA_ID_PROPERTY_ID", "P13"
     )
@@ -592,6 +595,10 @@ class WikibaseSession:
             concept.wikibase_id,
             claims.get(self.classifier_id_property_id, []),
             raise_on_error=False,
+        )
+
+        concept.scope_notes = self._parse_scope_note_claims(
+            claims.get(self.scope_note_property_id, [])
         )
 
     async def _incorporate_negative_concepts(self, concept: Concept) -> Concept:
@@ -1750,6 +1757,30 @@ class WikibaseSession:
         return self._parse_classifier_id_claims(
             wikibase_id, claims, raise_on_error=True
         )
+
+    def _parse_scope_note_claims(
+        self, claims: list[dict]
+    ) -> list[tuple[StatementRank, str]]:
+        """
+        Parse scope note (P21) claims into (rank, text) tuples, in Wikibase order.
+
+        Every rank is kept, but only preferred notes go into LLM prompts; see
+        Concept.preferred_scope_notes.
+        """
+        scope_notes = []
+        for claim in claims:
+            if claim["mainsnak"]["snaktype"] != "value":
+                continue
+            try:
+                rank = StatementRank(claim["rank"])
+            except ValueError:
+                logger.warning(
+                    "Skipping scope note with invalid rank %r", claim["rank"]
+                )
+                continue
+            if text := claim["mainsnak"]["datavalue"]["value"].strip():
+                scope_notes.append((rank, text))
+        return scope_notes
 
     @async_to_sync
     async def get_classifier_ids(

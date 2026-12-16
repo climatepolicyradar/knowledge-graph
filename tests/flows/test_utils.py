@@ -23,7 +23,6 @@ from flows.utils import (
     SlackNotifyKnowledgeGraph,
     build_run_output_identifier,
     collect_unique_file_stems_under_prefix,
-    file_name_from_path,
     filter_non_english_language_file_stems,
     fn_is_async,
     gather_and_report,
@@ -38,18 +37,6 @@ from flows.utils import (
 )
 from knowledge_graph.cloud import AwsEnv
 from knowledge_graph.utils import iterate_batch
-
-
-@pytest.mark.parametrize(
-    "path, expected",
-    [
-        ("Q1.json", "Q1"),
-        ("test/Q2.json", "Q2"),
-        ("test/test/test/Q3.json", "Q3"),
-    ],
-)
-def test_file_name_from_path(path, expected):
-    assert file_name_from_path(path) == expected
 
 
 @pytest.mark.parametrize(

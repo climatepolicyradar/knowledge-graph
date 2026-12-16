@@ -76,8 +76,7 @@ Instructions:
 3. If no mentions exist, reproduce the text exactly without any tags.
 4. Be very conservative — only label things you are sure are a reference to a specific document.
 """
-# Placeholder; "document mention" has no Wikibase concept.
-CONCEPT_ID = WikibaseID("Q99999999")
+CONCEPT_ID = WikibaseID("Q2994")
 
 
 class LLMResponse(BaseModel):
