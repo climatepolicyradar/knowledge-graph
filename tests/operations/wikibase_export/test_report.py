@@ -42,11 +42,12 @@ def test_summary_counts_new_resolved_and_total():
     assert "s3://b/p" in text
 
 
-def test_summary_says_when_downstream_is_held_back():
+def test_summary_warns_when_the_current_pointer_was_not_moved():
     diff = diff_issues(None, [A])
+    warning = "Downstream is still reading an earlier snapshot"
 
-    assert "earlier snapshot" in summary_text(diff, "s3://b/p", advanced=False)
-    assert "earlier snapshot" not in summary_text(diff, "s3://b/p", advanced=True)
+    assert warning in summary_text(diff, "s3://b/p", advanced=False)
+    assert warning not in summary_text(diff, "s3://b/p", advanced=True)
 
 
 def test_thread_texts_one_per_rule_with_new_issues():
