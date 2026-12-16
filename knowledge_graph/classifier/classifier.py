@@ -1,7 +1,20 @@
 import pickle
+import shutil
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as installed_version
 from pathlib import Path
-from typing import Optional, Protocol, Sequence, Union, overload, runtime_checkable
+from typing import (
+    Any,
+    Optional,
+    Protocol,
+    Sequence,
+    Union,
+    overload,
+    runtime_checkable,
+)
+from uuid import uuid4
 
 from rich.console import Console
 from rich.progress import (
@@ -13,6 +26,15 @@ from rich.progress import (
 )
 from typing_extensions import Self
 
+from knowledge_graph.classifier.serialisation import (
+    CLASSIFIER_MODULES,
+    CONCEPT_FILENAME,
+    CONFIG_FILENAME,
+    FORMAT_VERSION,
+    ClassifierConfig,
+    Provenance,
+    get_classifier_class,
+)
 from knowledge_graph.concept import Concept
 from knowledge_graph.identifiers import ClassifierID, WikibaseID
 from knowledge_graph.span import Span
@@ -253,9 +275,154 @@ class Classifier(ABC):
         """
         return hash(self.id)
 
-    def save(self, path: Union[str, Path]):
+    def _init_args(self) -> dict[str, Any]:
         """
-        Save the classifier to a file.
+        Return the constructor arguments, other than the concept, which rebuild this classifier.
+
+        Subclasses which can be saved without pickle must override this.
+        """
+        raise NotImplementedError
+
+    def _save_artifacts(self, path: Path) -> None:
+        """Write any files beyond config.json and concept.json, eg model weights."""
+
+    @classmethod
+    def _from_saved(
+        cls, concept: Concept, config: ClassifierConfig, path: Path
+    ) -> Self:
+        """
+        Rebuild a classifier from its saved concept, config and folder.
+
+        Subclasses which convert init_args, or read files from _save_artifacts, should
+        override this.
+        """
+        return cls(concept, **config.init_args)
+
+    def save(
+        self,
+        path: Union[str, Path],
+        overwrite: bool = False,
+        wandb_run_path: str | None = None,
+    ):
+        """
+        Save the classifier as a folder of plain data, which Classifier.load can rebuild.
+
+        :param Union[str, Path] path: The folder to save the classifier to. Unless
+            overwrite is set, it must not exist yet, or be empty.
+        :param bool overwrite: Whether to replace anything already saved at the path
+        :param str | None wandb_run_path: The W&B run which trained the classifier, if any
+        :raises NotImplementedError: If this type of classifier can't be saved without
+            pickle yet
+        :raises FileExistsError: If something is already saved at the path and
+            overwrite isn't set
+        """
+        if self.name not in CLASSIFIER_MODULES:
+            raise NotImplementedError(f"{self.name} can't be saved without pickle yet")
+
+        path = Path(path)
+        if not overwrite and path.exists() and (path.is_file() or any(path.iterdir())):
+            raise FileExistsError(f"Can't save {self} to {path}, it isn't empty")
+
+        state: dict[str, Any] = {}
+        if self.prediction_threshold is not None:
+            state["prediction_threshold"] = self.prediction_threshold
+        if self.version is not None:
+            state["version"] = str(self.version)
+
+        try:
+            library_version = installed_version("knowledge-graph")
+        except PackageNotFoundError:
+            # Running from a checkout which isn't installed as a package
+            library_version = "unknown"
+
+        config = ClassifierConfig(
+            format_version=FORMAT_VERSION,
+            class_name=self.name,
+            classifier_id=self.id,
+            wikibase_id=self.concept.wikibase_id,
+            init_args=self._init_args(),
+            state=state,
+            library_version=library_version,
+            provenance=Provenance(
+                saved_at=datetime.now(timezone.utc), wandb_run_path=wandb_run_path
+            ),
+        )
+        # Labelled passages are expert-labelled evaluation data, which mustn't ship
+        # with the model
+        concept_snapshot = self.concept.model_copy(update={"labelled_passages": []})
+
+        # Write into a sibling folder and rename it into place, so that a failed save
+        # never leaves a half-written classifier behind
+        staging_path = path.parent / f".{path.name}.partial-{uuid4().hex}"
+        staging_path.mkdir(parents=True)
+        try:
+            (staging_path / CONFIG_FILENAME).write_text(
+                config.model_dump_json(indent=2), encoding="utf-8"
+            )
+            (staging_path / CONCEPT_FILENAME).write_text(
+                concept_snapshot.model_dump_json(indent=2), encoding="utf-8"
+            )
+            self._save_artifacts(staging_path)
+            # Only removed once the new classifier is fully written
+            if path.is_dir():
+                shutil.rmtree(path)
+            elif path.exists():
+                path.unlink()
+            staging_path.rename(path)
+        except BaseException:
+            shutil.rmtree(staging_path, ignore_errors=True)
+            raise
+
+    @classmethod
+    def load(cls, path: Union[str, Path], model_to_cuda: bool = False) -> "Classifier":
+        """
+        Load a classifier saved by Classifier.save, or a legacy pickle file.
+
+        :param Union[str, Path] path: A saved classifier folder, or a pickle file
+        :param bool model_to_cuda: Whether to move the model to CUDA if available. Only
+            used by legacy pickles for now.
+        :raises ValueError: If the folder was saved in a newer format, names an unknown
+            class, or rebuilds a classifier with a different ID from the saved one
+        :return Classifier: The loaded classifier
+        """
+        path = Path(path)
+        if not path.is_dir():
+            return cls._deprecated_load_using_pickle(path, model_to_cuda=model_to_cuda)
+
+        config = ClassifierConfig.model_validate_json(
+            (path / CONFIG_FILENAME).read_text(encoding="utf-8")
+        )
+        if config.format_version > FORMAT_VERSION:
+            raise ValueError(
+                f"{path} was saved in format version {config.format_version}, but this "
+                f"code can only read up to version {FORMAT_VERSION}"
+            )
+        concept = Concept.model_validate_json(
+            (path / CONCEPT_FILENAME).read_text(encoding="utf-8")
+        )
+
+        classifier_class = get_classifier_class(config.class_name)
+        classifier = classifier_class._from_saved(concept, config, path)
+        # Restored before the ID check, because some classifiers hash their threshold
+        if "prediction_threshold" in config.state:
+            classifier.set_prediction_threshold(config.state["prediction_threshold"])
+        if "version" in config.state:
+            classifier.version = Version(config.state["version"])
+
+        # A different ID means the code has drifted from the code which saved the
+        # classifier, and it would no longer behave the same
+        if classifier.id != config.classifier_id:
+            raise ValueError(
+                f"Rebuilt {config.class_name} has ID {classifier.id}, but {path} "
+                f"says {config.classifier_id}"
+            )
+        return classifier
+
+    def _deprecated_save_using_pickle(self, path: Union[str, Path]):
+        """
+        Save the classifier to a pickle file.
+
+        Only kept until every artefact is migrated to the folder format, see FUS-936.
 
         :param Union[str, Path] path: The path to save the classifier to
         """
@@ -263,9 +430,13 @@ class Classifier(ABC):
             pickle.dump(self, f)
 
     @classmethod
-    def load(cls, path: Union[str, Path], model_to_cuda: bool = False) -> "Classifier":
+    def _deprecated_load_using_pickle(
+        cls, path: Union[str, Path], model_to_cuda: bool = False
+    ) -> "Classifier":
         """
-        Load a classifier from a file.
+        Load a classifier from a pickle file.
+
+        Only kept until every artefact is migrated to the folder format, see FUS-936.
 
         :param Union[str, Path] path: The path to load the classifier from
         :param bool model_to_cuda: Whether to move the model to CUDA if available

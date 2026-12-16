@@ -1,5 +1,6 @@
 import re
 from datetime import datetime
+from typing import Any
 
 from knowledge_graph.classifier.classifier import Classifier, ZeroShotClassifier
 from knowledge_graph.concept import Concept
@@ -317,6 +318,17 @@ class KeywordClassifier(Classifier, ZeroShotClassifier):
         self.case_insensitive_negative_pattern = create_pattern(
             self.case_insensitive_negative_labels, case_sensitive=False
         )
+
+    def _init_args(self) -> dict[str, Any]:
+        """
+        Return the keyword matching settings, which are all save needs besides the concept.
+
+        The regex patterns aren't saved, because __init__ rebuilds them from the concept on load.
+        """
+        return {
+            "fold_subscripts": self.fold_subscripts,
+            "match_word_forms": self.match_word_forms,
+        }
 
     @property
     def id(self) -> ClassifierID:

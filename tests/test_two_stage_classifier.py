@@ -123,7 +123,7 @@ def test_candidate_concept_must_match():
 def test_save_and_load_round_trip(tmp_path):
     clf = TwoStageClassifier(GRANT, filter_classifier=KeywordClassifier(FINANCE))
     path = tmp_path / "model.pickle"
-    clf.save(path)
+    clf._deprecated_save_using_pickle(path)
     loaded = Classifier.load(path)
     assert isinstance(loaded, TwoStageClassifier)
     assert loaded.id == clf.id

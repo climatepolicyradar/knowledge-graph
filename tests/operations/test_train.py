@@ -103,7 +103,7 @@ async def test_run_training(
     # Setup test data
     mock_classifier = Mock(spec=classifier_class_to_spec)
     mock_classifier.fit.return_value = None
-    mock_classifier.save.return_value = None
+    mock_classifier._deprecated_save_using_pickle.return_value = None
     mock_classifier.id = "aaaa2222"
     mock_classifier.version = None
     # Set model_name to a non-OpenRouter model to avoid pricing lookups
@@ -350,7 +350,7 @@ async def test_run_training_uploads_labelled_passages_when_evaluate_is_true(
     # Setup test data
     mock_classifier = Mock()
     mock_classifier.fit.return_value = None
-    mock_classifier.save.return_value = None
+    mock_classifier._deprecated_save_using_pickle.return_value = None
     mock_classifier.id = "aaaa2222"
     mock_classifier.version = None
     # Set model_name to a non-OpenRouter model to avoid pricing lookups
@@ -454,7 +454,7 @@ async def test_whether_run_training_skips_classifier_when_it_already_exists_in_w
     # Setup test data
     mock_classifier = Mock()
     mock_classifier.fit = Mock()
-    mock_classifier.save = Mock()
+    mock_classifier._deprecated_save_using_pickle = Mock()
     mock_classifier.id = ClassifierID.generate("existing_classifier")
     mock_classifier.version = None
 
@@ -500,7 +500,7 @@ async def test_whether_run_training_skips_classifier_when_it_already_exists_in_w
 
         # Verify training was skipped
         mock_classifier.fit.assert_not_called()
-        mock_classifier.save.assert_not_called()
+        mock_classifier._deprecated_save_using_pickle.assert_not_called()
 
         # Verify no artifacts were created
         mock_artifact_class.assert_not_called()
@@ -518,7 +518,7 @@ async def test_run_training_continues_when_openrouter_api_fails(
 
     mock_classifier = Mock()
     mock_classifier.fit.return_value = None
-    mock_classifier.save.return_value = None
+    mock_classifier._deprecated_save_using_pickle.return_value = None
     mock_classifier.id = "aaaa2222"
     mock_classifier.version = None
     mock_classifier.model_name = "openrouter:openai/gpt-4"  # OpenRouter model
@@ -595,7 +595,7 @@ async def test_run_training_continues_when_openrouter_api_fails(
         # Verify training still completed successfully
         assert result == mock_classifier
         mock_classifier.fit.assert_called_once()
-        mock_classifier.save.assert_called_once()
+        mock_classifier._deprecated_save_using_pickle.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -611,7 +611,7 @@ async def test_run_training_includes_pricing_when_openrouter_api_succeeds(
     # Setup test data with an OpenRouter model
     mock_classifier = Mock()
     mock_classifier.fit.return_value = None
-    mock_classifier.save.return_value = None
+    mock_classifier._deprecated_save_using_pickle.return_value = None
     mock_classifier.id = "aaaa2222"
     mock_classifier.version = None
     mock_classifier.model_name = "openrouter:anthropic/claude-3-5-sonnet"
@@ -719,7 +719,7 @@ async def test_run_training_skips_pricing_for_non_openrouter_models(
 
     mock_classifier = Mock()
     mock_classifier.fit.return_value = None
-    mock_classifier.save.return_value = None
+    mock_classifier._deprecated_save_using_pickle.return_value = None
     mock_classifier.id = "aaaa2222"
     mock_classifier.version = None
     mock_classifier.model_name = "gpt-4"  # Not an OpenRouter model

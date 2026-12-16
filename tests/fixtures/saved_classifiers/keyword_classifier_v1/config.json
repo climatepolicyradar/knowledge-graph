@@ -1,0 +1,15 @@
+{
+  "format_version": 1,
+  "class_name": "KeywordClassifier",
+  "classifier_id": "2dx76p5t",
+  "wikibase_id": "Q123",
+  "init_args": {
+    "fold_subscripts": true,
+    "match_word_forms": true
+  },
+  "state": {},
+  "library_version": "0.21.1",
+  "provenance": {
+    "saved_at": "2026-12-14T10:42:12.793645Z"
+  }
+}
