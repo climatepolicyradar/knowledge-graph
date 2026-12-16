@@ -24,9 +24,10 @@ CLASSIFIER_MODULES: dict[str, str] = {
 
 
 class Provenance(BaseModel):
-    """When a classifier was saved."""
+    """Where a classifier came from."""
 
     saved_at: datetime
+    wandb_run_path: str | None = None
 
 
 class ClassifierConfig(BaseModel):

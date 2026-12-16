@@ -14,6 +14,7 @@ from knowledge_graph.classifier.serialisation import (
     CONFIG_FILENAME,
     FORMAT_VERSION,
     ClassifierConfig,
+    Provenance,
     get_classifier_class,
 )
 from knowledge_graph.concept import Concept
@@ -208,6 +209,18 @@ def test_whether_saving_refuses_to_overwrite_an_existing_classifier(tmp_path, co
         KeywordClassifier(concept).save(tmp_path / "classifier")
 
 
+def test_whether_saving_with_overwrite_replaces_an_existing_classifier(
+    tmp_path, concept
+):
+    KeywordClassifier(concept).save(tmp_path / "classifier")
+    replacement = KeywordClassifier(concept, match_word_forms=False)
+
+    replacement.save(tmp_path / "classifier", overwrite=True)
+
+    assert Classifier.load(tmp_path / "classifier").id == replacement.id
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["classifier"]
+
+
 def test_whether_saving_into_an_empty_folder_works(tmp_path, concept):
     (tmp_path / "classifier").mkdir()
 
@@ -273,6 +286,37 @@ def test_whether_loading_a_keyword_classifier_avoids_importing_torch():
 def test_whether_every_registered_class_can_be_saved(class_name):
     classifier_class = get_classifier_class(class_name)
     assert classifier_class._init_args is not Classifier._init_args
+
+
+def test_whether_the_wandb_run_is_saved_in_the_provenance(tmp_path, concept):
+    KeywordClassifier(concept).save(
+        tmp_path / "classifier", wandb_run_path="climatepolicyradar/Q123/abc123"
+    )
+
+    config = ClassifierConfig.model_validate_json(
+        (tmp_path / "classifier" / CONFIG_FILENAME).read_text(encoding="utf-8")
+    )
+    assert config.provenance.wandb_run_path == "climatepolicyradar/Q123/abc123"
+
+
+def test_whether_the_saved_config_fields_are_unchanged():
+    """
+    Renaming or removing a field breaks classifiers which are already saved.
+
+    If this fails on purpose, bump FORMAT_VERSION and commit a fixture saved by the
+    new version, rather than only updating the fields here.
+    """
+    assert set(ClassifierConfig.model_fields) == {
+        "format_version",
+        "class_name",
+        "classifier_id",
+        "wikibase_id",
+        "init_args",
+        "state",
+        "library_version",
+        "provenance",
+    }
+    assert set(Provenance.model_fields) == {"saved_at", "wandb_run_path"}
 
 
 class KeywordClassifierWithArtifacts(KeywordClassifier):

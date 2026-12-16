@@ -298,21 +298,29 @@ class Classifier(ABC):
         """
         return cls(concept, **config.init_args)
 
-    def save(self, path: Union[str, Path]):
+    def save(
+        self,
+        path: Union[str, Path],
+        overwrite: bool = False,
+        wandb_run_path: str | None = None,
+    ):
         """
         Save the classifier as a folder of plain data, which Classifier.load can rebuild.
 
-        :param Union[str, Path] path: The folder to save the classifier to. It must not
-            exist yet, or be empty.
+        :param Union[str, Path] path: The folder to save the classifier to. Unless
+            overwrite is set, it must not exist yet, or be empty.
+        :param bool overwrite: Whether to replace anything already saved at the path
+        :param str | None wandb_run_path: The W&B run which trained the classifier, if any
         :raises NotImplementedError: If this type of classifier can't be saved without
             pickle yet
-        :raises FileExistsError: If something is already saved at the path
+        :raises FileExistsError: If something is already saved at the path and
+            overwrite isn't set
         """
         if self.name not in CLASSIFIER_MODULES:
             raise NotImplementedError(f"{self.name} can't be saved without pickle yet")
 
         path = Path(path)
-        if path.exists() and (path.is_file() or any(path.iterdir())):
+        if not overwrite and path.exists() and (path.is_file() or any(path.iterdir())):
             raise FileExistsError(f"Can't save {self} to {path}, it isn't empty")
 
         state: dict[str, Any] = {}
@@ -335,7 +343,9 @@ class Classifier(ABC):
             init_args=self._init_args(),
             state=state,
             library_version=library_version,
-            provenance=Provenance(saved_at=datetime.now(timezone.utc)),
+            provenance=Provenance(
+                saved_at=datetime.now(timezone.utc), wandb_run_path=wandb_run_path
+            ),
         )
         # Labelled passages are expert-labelled evaluation data, which mustn't ship
         # with the model
@@ -353,8 +363,11 @@ class Classifier(ABC):
                 concept_snapshot.model_dump_json(indent=2), encoding="utf-8"
             )
             self._save_artifacts(staging_path)
-            if path.exists():
-                path.rmdir()
+            # Only removed once the new classifier is fully written
+            if path.is_dir():
+                shutil.rmtree(path)
+            elif path.exists():
+                path.unlink()
             staging_path.rename(path)
         except BaseException:
             shutil.rmtree(staging_path, ignore_errors=True)

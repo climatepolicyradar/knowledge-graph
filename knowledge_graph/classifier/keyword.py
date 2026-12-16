@@ -320,7 +320,11 @@ class KeywordClassifier(Classifier, ZeroShotClassifier):
         )
 
     def _init_args(self) -> dict[str, Any]:
-        """Return the constructor arguments, other than the concept, which rebuild this classifier."""
+        """
+        Return the keyword matching settings, which are all save needs besides the concept.
+
+        The regex patterns aren't saved, because __init__ rebuilds them from the concept on load.
+        """
         return {
             "fold_subscripts": self.fold_subscripts,
             "match_word_forms": self.match_word_forms,
