@@ -127,6 +127,7 @@ class ClassifierFactory:
         WikibaseID("Q1652"): ("EmissionsReductionTargetClassifier", ".targets"),
         WikibaseID("Q1653"): ("NetZeroTargetClassifier", ".targets"),
         WikibaseID("Q1829"): ("BertBasedClassifier", ".bert_based"),
+        WikibaseID("Q2994"): ("BertBasedClassifier", ".bert_based"),
     }
 
     @staticmethod
@@ -154,7 +155,7 @@ class ClassifierFactory:
             ]
             module = importlib.import_module(module_path, __package__)
             classifier_class = getattr(module, name)
-            return classifier_class(concept)
+            return classifier_class(concept, **classifier_kwargs)
 
         # Then handle more generic cases
         return KeywordClassifier(concept)
