@@ -1,14 +1,36 @@
 version: 2
 updates:
-  - package-ecosystem: pip
+  # uv rather than pip, so that PRs update uv.lock as well as pyproject.toml
+  - package-ecosystem: uv
     commit-message:
       prefix: feat
       include: scope
+    # A dependency joins the first group it matches, so keep ml at the top
     groups:
-      all:
+      # These can change classifier outputs without failing a test, so check
+      # evaluation metrics before merging
+      ml:
+        applies-to: version-updates
+        patterns:
+          - "accelerate"
+          - "scikit-learn"
+          - "sentence-transformers"
+          - "seqeval"
+          - "torch"
+          - "transformers"
+      minor-and-patch:
         applies-to: version-updates
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
+      major:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "major"
     directory: /
     schedule:
       interval: monthly
