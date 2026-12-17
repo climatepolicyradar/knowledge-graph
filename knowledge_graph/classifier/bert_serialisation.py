@@ -46,6 +46,7 @@ class SaveableBertClassifier(Classifier):
     unfreeze_layers: int
     max_length: int
     _random_id_component: str
+    _use_dropout_during_inference: bool
 
     @abstractmethod
     def download_model_and_tokenizer(
@@ -63,6 +64,10 @@ class SaveableBertClassifier(Classifier):
 
     def _state(self) -> dict[str, Any]:
         """Add whether the model is trained, and the random part of a trained model's ID."""
+        # Dropout settings aren't part of the ID, so a reloaded variant would quietly
+        # predict without dropout
+        if self._use_dropout_during_inference:
+            raise ValueError("Dropout variants can't be saved")
         return {
             **super()._state(),
             "is_fitted": self.is_fitted,

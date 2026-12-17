@@ -633,6 +633,19 @@ def test_whether_changing_how_prompts_are_formatted_keeps_saved_llm_classifiers_
     assert loaded.get_variant().system_prompt == original.system_prompt
 
 
+@pytest.mark.parametrize("classifier_class", [BertBasedClassifier, BertTokenClassifier])
+def test_whether_saving_a_bert_dropout_variant_is_refused(
+    tmp_path, concept, classifier_class
+):
+    variant = make_tiny_bert_classifier(classifier_class, concept)
+    # What get_variant sets, without it downloading the base model
+    variant._use_dropout_during_inference = True
+
+    with pytest.raises(ValueError, match="Dropout variants can't be saved"):
+        variant.save(tmp_path / "classifier")
+    assert not (tmp_path / "classifier").exists()
+
+
 def test_whether_loading_a_bert_classifier_refuses_missing_weights(tmp_path, concept):
     make_tiny_bert_classifier(BertBasedClassifier, concept).save(
         tmp_path / "classifier"
