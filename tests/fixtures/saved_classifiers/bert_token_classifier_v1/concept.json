@@ -1,0 +1,24 @@
+{
+  "preferred_label": "greenhouse gas",
+  "alternative_labels": [
+    "CO₂",
+    "GHG"
+  ],
+  "negative_labels": [
+    "natural gas"
+  ],
+  "description": "Gases which trap heat in the atmosphere",
+  "definition": null,
+  "wikibase_id": "Q123",
+  "wikibase_revision": null,
+  "subconcept_of": [],
+  "has_subconcept": [],
+  "related_concepts": [],
+  "negative_concepts": [],
+  "classifier_ids": [],
+  "scope_notes": [],
+  "recursive_subconcept_of": null,
+  "recursive_has_subconcept": null,
+  "labelled_passages": [],
+  "id": "vp9afhvt"
+}

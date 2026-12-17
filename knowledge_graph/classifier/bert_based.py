@@ -4,6 +4,7 @@ import re
 import tempfile
 from contextlib import contextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Sequence
 
 import numpy as np
@@ -18,7 +19,6 @@ from transformers import (
     AutoTokenizer,
     EarlyStoppingCallback,
     EvalPrediction,
-    PreTrainedModel,
     PreTrainedTokenizer,
     pipeline,
     set_seed,
@@ -28,8 +28,11 @@ from transformers.trainer import Trainer
 from transformers.training_args import TrainingArguments
 from typing_extensions import Self
 
+from knowledge_graph.classifier.bert_serialisation import (
+    SaveableBertClassifier,
+    check_saved_weights_loaded,
+)
 from knowledge_graph.classifier.classifier import (
-    Classifier,
     GPUBoundClassifier,
     ProbabilityCapableClassifier,
     VariantEnabledClassifier,
@@ -82,7 +85,7 @@ class WeightedTrainer(Trainer):
 
 
 class BertBasedClassifier(
-    Classifier,
+    SaveableBertClassifier,
     GPUBoundClassifier,
     VariantEnabledClassifier,
     ProbabilityCapableClassifier,
@@ -173,12 +176,16 @@ class BertBasedClassifier(
             self.model.to(device)  # type: ignore[attr-defined]
         self.device = device
 
-    def download_model_and_tokenizer(self) -> None:
+    def download_model_and_tokenizer(
+        self, model_name_or_path: str | Path | None = None
+    ) -> None:
         """
-        Download the model and tokenizer from the Huggingface hub.
+        Load the model and tokenizer from the Huggingface hub or a local folder.
 
-        Uses the class's `model_name` property.
+        :param model_name_or_path: where to load from, defaults to the class's
+            `model_name` property
         """
+        source = model_name_or_path or self.model_name
 
         if "ModernBERT" in self.model_name:
             extra_clf_kwargs = {
@@ -189,15 +196,20 @@ class BertBasedClassifier(
         else:
             extra_clf_kwargs = {}
 
-        self.model: PreTrainedModel = (
-            AutoModelForSequenceClassification.from_pretrained(
-                self.model_name,
-                **extra_clf_kwargs,
-            )
+        if model_name_or_path is not None:
+            # A saved classifier only has safetensors weights, so never fall back to
+            # unpickling a .bin file which someone else put in the folder
+            extra_clf_kwargs["use_safetensors"] = True
+
+        self.model, loading_info = AutoModelForSequenceClassification.from_pretrained(
+            source,
+            output_loading_info=True,
+            **extra_clf_kwargs,
         )
-        self.tokenizer: PreTrainedTokenizer = AutoTokenizer.from_pretrained(
-            self.model_name
-        )
+        # A base model from the hub is expected to be missing its classification head
+        if model_name_or_path is not None:
+            check_saved_weights_loaded(loading_info, source)
+        self.tokenizer: PreTrainedTokenizer = AutoTokenizer.from_pretrained(source)
 
         self.pipeline = pipeline(
             "text-classification",

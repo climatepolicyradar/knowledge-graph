@@ -1,13 +1,50 @@
 import json
 import subprocess
 import sys
+from contextlib import nullcontext
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 import pytest
+import torch
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    SystemPromptPart,
+    TextPart,
+    ToolCallPart,
+    UserPromptPart,
+)
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from safetensors.torch import load_file, save_file
+from tokenizers import Tokenizer, models, normalizers, pre_tokenizers
+from transformers import (
+    AutoModelForSequenceClassification,
+    AutoModelForTokenClassification,
+    BertConfig,
+    PreTrainedTokenizerFast,
+)
 
-from knowledge_graph.classifier.classifier import Classifier
+from knowledge_graph.classifier import large_language_model
+from knowledge_graph.classifier.autollm import AutoLLMClassifier
+from knowledge_graph.classifier.bert_based import BertBasedClassifier
+from knowledge_graph.classifier.bert_token_classifier import (
+    ID2LABEL,
+    BertTokenClassifier,
+)
+from knowledge_graph.classifier.classifier import (
+    Classifier,
+    ProbabilityCapableClassifier,
+)
 from knowledge_graph.classifier.keyword import KeywordClassifier
+from knowledge_graph.classifier.large_language_model import (
+    BaseLLMClassifier,
+    LLMClassifier,
+    LLMClassifierPrompt,
+    LocalLLMClassifier,
+    build_system_prompt_template,
+)
 from knowledge_graph.classifier.serialisation import (
     CLASSIFIER_MODULES,
     CONCEPT_FILENAME,
@@ -22,8 +59,30 @@ from knowledge_graph.identifiers import WikibaseID
 from knowledge_graph.labelled_passage import LabelledPassage
 from knowledge_graph.version import Version
 
-GOLDEN_KEYWORD_CLASSIFIER = (
-    Path(__file__).parent / "fixtures" / "saved_classifiers" / "keyword_classifier_v1"
+SAVED_CLASSIFIER_FIXTURES = Path(__file__).parent / "fixtures" / "saved_classifiers"
+GOLDEN_KEYWORD_CLASSIFIER = SAVED_CLASSIFIER_FIXTURES / "keyword_classifier_v1"
+GOLDEN_LLM_CLASSIFIER = SAVED_CLASSIFIER_FIXTURES / "llm_classifier_v1"
+GOLDEN_BERT_CLASSIFIERS = [
+    pytest.param(
+        SAVED_CLASSIFIER_FIXTURES / "bert_classifier_v1",
+        BertBasedClassifier,
+        [0.499236, 0.499302, 0.500072, 0.499807],
+        id="bert",
+    ),
+    pytest.param(
+        SAVED_CLASSIFIER_FIXTURES / "bert_token_classifier_v1",
+        BertTokenClassifier,
+        [0.695814, 0.690353, 0.692203, 0.672771],
+        id="bert-token",
+    ),
+]
+
+LLM_PROMPT = LLMClassifierPrompt(
+    system_prompt_template=build_system_prompt_template(
+        ["Tag mentions of the concept."]
+    ),
+    labelling_guidelines="- Tag named gases, not general pollution",
+    principles_version="abcd1234",
 )
 
 SAMPLE_TEXTS = [
@@ -32,6 +91,12 @@ SAMPLE_TEXTS = [
     "The greenhouse-gas inventory covers CO₂ only.",
     "Nothing relevant here.",
 ]
+
+
+@pytest.fixture(autouse=True)
+def openrouter_api_key(monkeypatch):
+    # LLM classifiers build their agent in __init__, which needs a key to be set
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-key-not-to-be-saved")
 
 
 @pytest.fixture
@@ -45,11 +110,91 @@ def concept() -> Concept:
     )
 
 
-def span_positions(classifier: Classifier) -> list[list[tuple[int, int]]]:
-    return [
-        [(span.start_index, span.end_index) for span in spans]
-        for spans in classifier.predict(SAMPLE_TEXTS)
-    ]
+def tag_ghg(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    request = messages[-1]
+    assert isinstance(request, ModelRequest)
+    user_prompt = request.parts[-1]
+    assert isinstance(user_prompt, UserPromptPart) and isinstance(
+        user_prompt.content, str
+    )
+    marked_up_text = user_prompt.content.replace("GHG", "<concept>GHG</concept>")
+    if info.output_tools:
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    info.output_tools[0].name, {"marked_up_text": marked_up_text}
+                )
+            ]
+        )
+    return ModelResponse(parts=[TextPart(marked_up_text)])
+
+
+def make_tiny_bert_classifier(
+    classifier_class: type[BertBasedClassifier] | type[BertTokenClassifier],
+    concept: Concept,
+    max_length: int | None = None,
+) -> BertBasedClassifier | BertTokenClassifier:
+    """A trained BERT classifier with a tiny random model, so nothing is downloaded."""
+    pre_tokenizer = pre_tokenizers.Whitespace()
+    words = sorted(
+        {
+            word
+            for text in SAMPLE_TEXTS
+            for word, _ in pre_tokenizer.pre_tokenize_str(text.lower())
+        }
+    )
+    vocab = {word: index for index, word in enumerate(["[PAD]", "[UNK]", *words])}
+    backend_tokenizer = Tokenizer(models.WordLevel(vocab, unk_token="[UNK]"))
+    backend_tokenizer.normalizer = normalizers.Lowercase()
+    backend_tokenizer.pre_tokenizer = pre_tokenizer
+
+    model_config = BertConfig(
+        vocab_size=len(vocab),
+        hidden_size=8,
+        num_hidden_layers=1,
+        num_attention_heads=2,
+        intermediate_size=16,
+    )
+    if classifier_class is BertTokenClassifier:
+        model_config.id2label = ID2LABEL
+        model = AutoModelForTokenClassification.from_config(model_config)
+    else:
+        model = AutoModelForSequenceClassification.from_config(model_config)
+
+    classifier = classifier_class(
+        concept,
+        model_name="tiny-test-bert",
+        download_pretrained_model_on_init=False,
+        max_length=max_length,
+    )
+    classifier.model = model
+    classifier.tokenizer = PreTrainedTokenizerFast(  # type: ignore[assignment]
+        tokenizer_object=backend_tokenizer, unk_token="[UNK]", pad_token="[PAD]"
+    )
+    classifier.move_model_to_device()
+    # What fit() sets once the model is trained
+    classifier.is_fitted = True
+    classifier._random_id_component = "12345"
+    return classifier
+
+
+def predictions(classifier: Classifier) -> list:
+    if isinstance(classifier, ProbabilityCapableClassifier):
+        # A random model's spans depend on where its scores fall against a threshold,
+        # so the scores themselves are compared
+        return classifier.predict_proba_batch(SAMPLE_TEXTS)
+    # pydantic-ai's "test" model never tags anything, so LLM predictions would
+    # always be empty and the round-trip comparison would prove nothing
+    model_override = (
+        classifier.agent.override(model=FunctionModel(tag_ghg))
+        if isinstance(classifier, BaseLLMClassifier)
+        else nullcontext()
+    )
+    with model_override:
+        return [
+            [(span.start_index, span.end_index) for span in spans]
+            for spans in classifier.predict(SAMPLE_TEXTS)
+        ]
 
 
 # Every saveable classifier must pass the shared tests below. Add a factory here when a
@@ -71,6 +216,45 @@ SAVEABLE_CLASSIFIERS = [
         ),
         id="keyword-no-word-forms",
     ),
+    # pydantic-ai's offline "test" model, so predictions don't call a real LLM
+    pytest.param(
+        lambda concept: LLMClassifier(
+            concept, model_name="test", system_prompt_template=LLM_PROMPT
+        ),
+        id="llm",
+    ),
+    pytest.param(
+        lambda concept: LLMClassifier(
+            concept,
+            model_name="test",
+            system_prompt_template=LLM_PROMPT,
+            random_seed=7,
+            temperature=0.7,
+            structured_output=False,
+        ),
+        id="llm-custom-settings",
+    ),
+    pytest.param(
+        lambda concept: AutoLLMClassifier(
+            concept, model_name="test", system_prompt_template=LLM_PROMPT
+        ),
+        id="autollm",
+    ),
+    pytest.param(
+        lambda concept: make_tiny_bert_classifier(BertBasedClassifier, concept),
+        id="bert",
+    ),
+    pytest.param(
+        lambda concept: make_tiny_bert_classifier(BertTokenClassifier, concept),
+        id="bert-token",
+    ),
+    # Pickles from before max_length existed convert with 512 rather than the default
+    pytest.param(
+        lambda concept: make_tiny_bert_classifier(
+            BertBasedClassifier, concept, max_length=512
+        ),
+        id="bert-max-length-512",
+    ),
 ]
 
 
@@ -84,7 +268,10 @@ def test_whether_a_classifier_survives_a_round_trip(tmp_path, concept, make_clas
     assert type(loaded) is type(original)
     assert loaded.id == original.id
     assert loaded._init_args() == original._init_args()
-    assert span_positions(loaded) == span_positions(original)
+    assert loaded.is_fitted == original.is_fitted
+    original_predictions = predictions(original)
+    assert any(original_predictions), "Matching empty predictions would prove nothing"
+    assert predictions(loaded) == original_predictions
 
 
 @pytest.mark.parametrize("make_classifier", SAVEABLE_CLASSIFIERS)
@@ -322,6 +509,8 @@ def test_whether_the_saved_config_fields_are_unchanged():
 class KeywordClassifierWithArtifacts(KeywordClassifier):
     """A keyword classifier which saves an extra file, like BERT's weights."""
 
+    extra: str
+
     def _save_artifacts(self, path: Path) -> None:
         (path / "extra.txt").write_text("saved")
 
@@ -336,4 +525,182 @@ def test_whether_extra_files_are_saved_and_read_back(tmp_path, concept, monkeypa
     monkeypatch.setitem(CLASSIFIER_MODULES, "KeywordClassifierWithArtifacts", __name__)
     KeywordClassifierWithArtifacts(concept).save(tmp_path / "classifier")
 
-    assert Classifier.load(tmp_path / "classifier").extra == "saved"
+    loaded = Classifier.load(tmp_path / "classifier")
+    assert isinstance(loaded, KeywordClassifierWithArtifacts)
+    assert loaded.extra == "saved"
+
+
+# LocalLLM always calls Ollama to predict, so it's tested here rather than in
+# SAVEABLE_CLASSIFIERS
+
+
+def test_whether_a_local_llm_classifier_survives_a_round_trip(
+    tmp_path, concept, monkeypatch
+):
+    # __init__ checks Ollama is running
+    monkeypatch.setattr(large_language_model.httpx, "get", lambda *args, **kwargs: None)
+    original = LocalLLMClassifier(concept, system_prompt_template=LLM_PROMPT)
+    original.save(tmp_path / "classifier")
+
+    loaded = Classifier.load(tmp_path / "classifier")
+
+    assert type(loaded) is LocalLLMClassifier
+    assert loaded.id == original.id
+    assert loaded._init_args() == original._init_args()
+
+
+def test_whether_an_optimised_autollm_prompt_is_saved(tmp_path, concept):
+    classifier = AutoLLMClassifier(
+        concept, model_name="test", system_prompt_template=LLM_PROMPT
+    )
+    optimised_prompt = LLM_PROMPT.model_copy(
+        update={"labelling_guidelines": "- Optimised guidelines"}
+    )
+    # What fit() does with the best trial
+    classifier.system_prompt_template = optimised_prompt
+    classifier.system_prompt = optimised_prompt.format(concept)
+    classifier.save(tmp_path / "classifier")
+
+    loaded = Classifier.load(tmp_path / "classifier")
+
+    assert isinstance(loaded, AutoLLMClassifier)
+    assert loaded.system_prompt_template == optimised_prompt
+    assert loaded.id == classifier.id
+
+
+def test_whether_the_api_key_is_never_saved(tmp_path, concept):
+    LLMClassifier(concept, system_prompt_template=LLM_PROMPT).save(
+        tmp_path / "classifier"
+    )
+
+    for saved_file in (tmp_path / "classifier").rglob("*"):
+        assert "sk-or-test-key" not in saved_file.read_text(encoding="utf-8")
+
+
+def test_whether_an_llm_classifier_saved_by_older_code_still_loads():
+    """
+    The committed fixture was saved by the first version of the folder format.
+
+    If this fails, a code change has broken classifiers that are already saved.
+    Don't regenerate the fixture to make it pass.
+    """
+    config = json.loads(
+        (GOLDEN_LLM_CLASSIFIER / CONFIG_FILENAME).read_text(encoding="utf-8")
+    )
+
+    loaded = Classifier.load(GOLDEN_LLM_CLASSIFIER)
+
+    assert isinstance(loaded, LLMClassifier)
+    assert loaded.id == config["classifier_id"]
+    # The prompt is saved data, so later edits to the prompt code don't change it
+    assert (
+        loaded.system_prompt_template.model_dump()
+        == config["init_args"]["system_prompt_template"]
+    )
+    assert loaded.system_prompt == config["state"]["system_prompt"]
+
+
+def test_whether_changing_how_prompts_are_formatted_keeps_saved_llm_classifiers_loading(
+    tmp_path, concept, monkeypatch
+):
+    original = LLMClassifier(
+        concept, model_name="test", system_prompt_template=LLM_PROMPT
+    )
+    original.save(tmp_path / "classifier")
+    monkeypatch.setattr(
+        LLMClassifierPrompt, "format", lambda self, concept: "A reworded prompt"
+    )
+
+    loaded = Classifier.load(tmp_path / "classifier")
+
+    assert isinstance(loaded, LLMClassifier)
+    assert loaded.id == original.id
+    sent_system_prompts = []
+
+    def record_system_prompt(
+        messages: list[ModelMessage], info: AgentInfo
+    ) -> ModelResponse:
+        request = messages[0]
+        assert isinstance(request, ModelRequest)
+        sent_system_prompts.extend(
+            part.content for part in request.parts if isinstance(part, SystemPromptPart)
+        )
+        return tag_ghg(messages, info)
+
+    with loaded.agent.override(model=FunctionModel(record_system_prompt)):
+        loaded.predict("GHG emissions")
+    assert sent_system_prompts == [original.system_prompt]
+    assert loaded.get_variant().system_prompt == original.system_prompt
+
+
+@pytest.mark.parametrize("classifier_class", [BertBasedClassifier, BertTokenClassifier])
+def test_whether_saving_a_bert_dropout_variant_is_refused(
+    tmp_path, concept, classifier_class
+):
+    variant = make_tiny_bert_classifier(classifier_class, concept)
+    # What get_variant sets, without it downloading the base model
+    variant._use_dropout_during_inference = True
+
+    with pytest.raises(ValueError, match="Dropout variants can't be saved"):
+        variant.save(tmp_path / "classifier")
+    assert not (tmp_path / "classifier").exists()
+
+
+def test_whether_loading_a_bert_classifier_refuses_missing_weights(tmp_path, concept):
+    make_tiny_bert_classifier(BertBasedClassifier, concept).save(
+        tmp_path / "classifier"
+    )
+    weights_path = tmp_path / "classifier" / "model" / "model.safetensors"
+    weights = load_file(weights_path)
+    save_file(
+        {
+            name: tensor
+            for name, tensor in weights.items()
+            if not name.startswith("classifier.")
+        },
+        weights_path,
+        metadata={"format": "pt"},
+    )
+
+    # Hugging Face would otherwise load a random classification head under the same ID
+    with pytest.raises(ValueError, match="classifier.weight"):
+        Classifier.load(tmp_path / "classifier")
+
+
+def test_whether_loading_a_bert_classifier_refuses_pickled_weights(tmp_path, concept):
+    original = make_tiny_bert_classifier(BertBasedClassifier, concept)
+    original.save(tmp_path / "classifier")
+    model_folder = tmp_path / "classifier" / "model"
+    # torch.save pickles, which is how Hugging Face's older .bin weights are stored
+    torch.save(original.model.state_dict(), model_folder / "pytorch_model.bin")
+    (model_folder / "model.safetensors").unlink()
+
+    with pytest.raises(OSError, match="safetensors"):
+        Classifier.load(tmp_path / "classifier")
+
+
+@pytest.mark.parametrize(
+    "fixture_path, classifier_class, expected_probabilities", GOLDEN_BERT_CLASSIFIERS
+)
+def test_whether_a_bert_classifier_saved_by_older_code_still_loads(
+    fixture_path, classifier_class, expected_probabilities
+):
+    """
+    The committed fixtures were saved by the first version of the folder format.
+
+    If this fails, a code change has broken classifiers that are already saved.
+    Don't regenerate the fixtures to make it pass.
+    """
+    config = json.loads((fixture_path / CONFIG_FILENAME).read_text(encoding="utf-8"))
+
+    loaded = Classifier.load(fixture_path)
+
+    assert type(loaded) is classifier_class
+    assert isinstance(loaded, ProbabilityCapableClassifier)
+    assert loaded.id == config["classifier_id"]
+    assert loaded.is_fitted
+    # Matching the saved model's scores proves its weights were loaded, rather than
+    # a freshly initialised model
+    assert loaded.predict_proba_batch(SAMPLE_TEXTS) == pytest.approx(
+        expected_probabilities, abs=1e-5
+    )

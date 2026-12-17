@@ -2,7 +2,8 @@ import asyncio
 import json
 import random
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, Annotated, Optional, Sequence
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated, Any, Optional, Sequence
 
 import httpx
 import nest_asyncio
@@ -20,6 +21,7 @@ from knowledge_graph.classifier.classifier import (
     VariantEnabledClassifier,
     ZeroShotClassifier,
 )
+from knowledge_graph.classifier.serialisation import ClassifierConfig
 from knowledge_graph.concept import Concept
 from knowledge_graph.energy import track_llm_energy_usage
 from knowledge_graph.identifiers import ClassifierID, Identifier
@@ -274,6 +276,45 @@ class BaseLLMClassifier(Classifier, ZeroShotClassifier, VariantEnabledClassifier
             self.temperature,
         )
 
+    def _init_args(self) -> dict[str, Any]:
+        """
+        Return the LLM settings and prompt template, which rebuild the classifier with its concept.
+
+        The API key comes from the environment, so it's never saved.
+        """
+        return {
+            "model_name": self.model_name,
+            "system_prompt_template": self.system_prompt_template.model_dump(),
+            "random_seed": self.random_seed,
+            "temperature": self.temperature,
+            "structured_output": self.structured_output,
+        }
+
+    def _state(self) -> dict[str, Any]:
+        """
+        Add the finished prompt the classifier was evaluated with.
+
+        Otherwise a change to the prompt formatting code would stop it loading.
+        """
+        return {**super()._state(), "system_prompt": self.system_prompt}
+
+    @classmethod
+    def _from_saved(
+        cls, concept: Concept, config: ClassifierConfig, path: Path
+    ) -> Self:
+        """Rebuild the classifier around its saved prompt."""
+        init_args = {
+            **config.init_args,
+            "system_prompt_template": LLMClassifierPrompt.model_validate(
+                config.init_args["system_prompt_template"]
+            ),
+        }
+        classifier = cls(concept, **init_args)
+        classifier.system_prompt = config.state["system_prompt"]
+        # The agent was built with the newly formatted prompt
+        classifier.agent = classifier._create_agent(classifier.structured_output)
+        return classifier
+
     def __hash__(self) -> int:
         """Overrides the default hash function, to enrich the hash with metadata"""
         return hash(self.id)
@@ -297,7 +338,7 @@ class BaseLLMClassifier(Classifier, ZeroShotClassifier, VariantEnabledClassifier
                 "LLMClassifier temperature has been set to below 0.7. This will be overridden to 0.7 when creating an ensemble, to ensure variance in the ensemble's predictions."
             )
 
-        return type(self)(
+        variant = type(self)(
             concept=self.concept,
             model_name=self.model_name,
             system_prompt_template=self.system_prompt_template,
@@ -305,6 +346,10 @@ class BaseLLMClassifier(Classifier, ZeroShotClassifier, VariantEnabledClassifier
             temperature=max(self.temperature, 0.7),
             structured_output=self.structured_output,
         )
+        # Keep the prompt this classifier was evaluated with, which may be a saved one
+        variant.system_prompt = self.system_prompt
+        variant.agent = variant._create_agent(variant.structured_output)
+        return variant
 
     def __getstate__(self):
         """Handle pickling by removing the unpickleable agent instance."""
