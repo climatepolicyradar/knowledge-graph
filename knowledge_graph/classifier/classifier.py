@@ -283,6 +283,19 @@ class Classifier(ABC):
         """
         raise NotImplementedError
 
+    def _state(self) -> dict[str, Any]:
+        """
+        Return the settings which change after the classifier is built, eg by training.
+
+        Subclasses which add to this should restore their extra settings in _from_saved.
+        """
+        state: dict[str, Any] = {}
+        if self.prediction_threshold is not None:
+            state["prediction_threshold"] = self.prediction_threshold
+        if self.version is not None:
+            state["version"] = str(self.version)
+        return state
+
     def _save_artifacts(self, path: Path) -> None:
         """Write any files beyond config.json and concept.json, eg model weights."""
 
@@ -323,12 +336,6 @@ class Classifier(ABC):
         if not overwrite and path.exists() and (path.is_file() or any(path.iterdir())):
             raise FileExistsError(f"Can't save {self} to {path}, it isn't empty")
 
-        state: dict[str, Any] = {}
-        if self.prediction_threshold is not None:
-            state["prediction_threshold"] = self.prediction_threshold
-        if self.version is not None:
-            state["version"] = str(self.version)
-
         try:
             library_version = installed_version("knowledge-graph")
         except PackageNotFoundError:
@@ -341,7 +348,7 @@ class Classifier(ABC):
             classifier_id=self.id,
             wikibase_id=self.concept.wikibase_id,
             init_args=self._init_args(),
-            state=state,
+            state=self._state(),
             library_version=library_version,
             provenance=Provenance(
                 saved_at=datetime.now(timezone.utc), wandb_run_path=wandb_run_path

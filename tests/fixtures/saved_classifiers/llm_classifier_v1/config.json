@@ -1,0 +1,25 @@
+{
+  "format_version": 1,
+  "class_name": "LLMClassifier",
+  "classifier_id": "rxczmewf",
+  "wikibase_id": "Q123",
+  "init_args": {
+    "model_name": "openrouter:openai/gpt-5",
+    "system_prompt_template": {
+      "system_prompt_template": "\nYou are a specialist analyst, tasked with identifying mentions of concepts in policy documents.\nThese documents are mostly drawn from a climate and development context.\nYou will mark up references to concepts with XML tags.\n\nFirst, carefully review the following description of the concept:\n\n<concept_description>\n{concept_description}\n</concept_description>\n\nApply the following labelling principles. They are the same principles our expert human labellers follow.\n\n<labelling_principles>\nTag mentions of the concept.\n</labelling_principles>\n\nOutput format (required, so that your answer can be parsed):\n\n1. Surround each identified mention with <concept> tags.\n2. If the passage contains multiple instances, each one should be tagged separately.\n3. If the passage does not contain any instances, it should be reproduced exactly as given, without any additional tags.\n4. If the entire passage refers to the concept without specific mentions, the entire passage should be wrapped in a <concept> tag.\n5. The input text must be reproduced exactly, down to the last character, even if this means typos or other minor formatting issues, only adding concept tags.\n",
+      "labelling_guidelines": "- Tag named gases, not general pollution",
+      "principles_version": "abcd1234"
+    },
+    "random_seed": 42,
+    "temperature": 0.0,
+    "structured_output": true
+  },
+  "state": {
+    "system_prompt": "\nYou are a specialist analyst, tasked with identifying mentions of concepts in policy documents.\nThese documents are mostly drawn from a climate and development context.\nYou will mark up references to concepts with XML tags.\n\nFirst, carefully review the following description of the concept:\n\n<concept_description>\n# greenhouse gas\n\n## Description\n\nGases which trap heat in the atmosphere\n\n## Alternative labels, synonyms, acronyms, and related terms\n\n- CO₂\n- GHG\n\n## Not to be confused with\n\n- natural gas\n</concept_description>\n\nApply the following labelling principles. They are the same principles our expert human labellers follow.\n\n<labelling_principles>\nTag mentions of the concept.\n</labelling_principles>\n\nOutput format (required, so that your answer can be parsed):\n\n1. Surround each identified mention with <concept> tags.\n2. If the passage contains multiple instances, each one should be tagged separately.\n3. If the passage does not contain any instances, it should be reproduced exactly as given, without any additional tags.\n4. If the entire passage refers to the concept without specific mentions, the entire passage should be wrapped in a <concept> tag.\n5. The input text must be reproduced exactly, down to the last character, even if this means typos or other minor formatting issues, only adding concept tags.\n\n\n<labelling_guidelines>\n- Tag named gases, not general pollution\n</labelling_guidelines>"
+  },
+  "library_version": "0.21.1",
+  "provenance": {
+    "saved_at": "2026-12-16T14:42:04.429504Z",
+    "wandb_run_path": null
+  }
+}

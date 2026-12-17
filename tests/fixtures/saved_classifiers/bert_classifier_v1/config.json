@@ -1,0 +1,20 @@
+{
+  "format_version": 1,
+  "class_name": "BertBasedClassifier",
+  "classifier_id": "97ztgzq5",
+  "wikibase_id": "Q123",
+  "init_args": {
+    "model_name": "tiny-test-bert",
+    "unfreeze_layers": 0,
+    "max_length": 1024
+  },
+  "state": {
+    "is_fitted": true,
+    "random_id_component": "12345"
+  },
+  "library_version": "0.21.1",
+  "provenance": {
+    "saved_at": "2026-12-16T14:42:10.213855Z",
+    "wandb_run_path": null
+  }
+}

@@ -20,6 +20,11 @@ CONCEPT_FILENAME = "concept.json"
 # Module paths, not classes, so loading a keyword classifier never imports torch
 CLASSIFIER_MODULES: dict[str, str] = {
     "KeywordClassifier": "knowledge_graph.classifier.keyword",
+    "LLMClassifier": "knowledge_graph.classifier.large_language_model",
+    "LocalLLMClassifier": "knowledge_graph.classifier.large_language_model",
+    "AutoLLMClassifier": "knowledge_graph.classifier.autollm",
+    "BertBasedClassifier": "knowledge_graph.classifier.bert_based",
+    "BertTokenClassifier": "knowledge_graph.classifier.bert_token_classifier",
 }
 
 

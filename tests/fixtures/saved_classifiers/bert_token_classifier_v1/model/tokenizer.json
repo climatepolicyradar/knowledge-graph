@@ -1,0 +1,67 @@
+{
+  "version": "1.0",
+  "truncation": null,
+  "padding": null,
+  "added_tokens": [
+    {
+      "id": 0,
+      "content": "[PAD]",
+      "single_word": false,
+      "lstrip": false,
+      "rstrip": false,
+      "normalized": false,
+      "special": true
+    },
+    {
+      "id": 1,
+      "content": "[UNK]",
+      "single_word": false,
+      "lstrip": false,
+      "rstrip": false,
+      "normalized": false,
+      "special": true
+    }
+  ],
+  "normalizer": {
+    "type": "Lowercase"
+  },
+  "pre_tokenizer": {
+    "type": "Whitespace"
+  },
+  "post_processor": null,
+  "decoder": null,
+  "model": {
+    "type": "WordLevel",
+    "vocab": {
+      "[PAD]": 0,
+      "[UNK]": 1,
+      ",": 2,
+      "-": 3,
+      ".": 4,
+      "and": 5,
+      "but": 6,
+      "co": 7,
+      "co2": 8,
+      "covers": 9,
+      "emissions": 10,
+      "fell": 11,
+      "gas": 12,
+      "gases": 13,
+      "ghg": 14,
+      "greenhouse": 15,
+      "here": 16,
+      "inventory": 17,
+      "measured": 18,
+      "natural": 19,
+      "nothing": 20,
+      "only": 21,
+      "prices": 22,
+      "relevant": 23,
+      "rose": 24,
+      "the": 25,
+      "were": 26,
+      "₂": 27
+    },
+    "unk_token": "[UNK]"
+  }
+}
