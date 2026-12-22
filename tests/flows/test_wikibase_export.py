@@ -64,6 +64,9 @@ def one_issue(snapshot) -> list[Issue]:
     return [Issue(entity_id="Q10", message="m")]
 
 
+ONE_ISSUE_REPORTED = [Issue(rule="one_issue", entity_id="Q10", message="m")]
+
+
 async def snapshot_timestamps(s3, bucket: str) -> set[str]:
     keys = await list_keys(s3, bucket, f"{PREFIX}/snapshots/")
     return {key.split("/")[3] for key in keys}
@@ -151,10 +154,24 @@ async def test_flow_reposts_after_failed_slack_post(
                 enable_slack_notifications=True,
             )
 
-    assert await read_reported_issues(mock_s3_async_client, bucket) is None
-    assert await read_current(mock_s3_async_client, bucket) is not None
-    manifest_artifact.assert_awaited_once()
-    issues_artifact.assert_awaited_once()
+        assert await read_reported_issues(mock_s3_async_client, bucket) is None
+        assert await read_current(mock_s3_async_client, bucket) is not None
+        manifest_artifact.assert_awaited_once()
+        issues_artifact.assert_awaited_once()
+
+        # Slack works again, so the next run posts the same issue
+        slack.chat_postMessage.reset_mock(side_effect=True)
+        await wikibase_export.fn(
+            aws_env=AwsEnv.sandbox,
+            wikibase_auth=auth,
+            bucket=bucket,
+            enable_slack_notifications=True,
+        )
+
+    assert slack.chat_postMessage.call_count == 2
+    assert await read_reported_issues(mock_s3_async_client, bucket) == (
+        ONE_ISSUE_REPORTED
+    )
 
 
 @pytest.mark.asyncio
@@ -232,8 +249,10 @@ async def test_flow_does_not_report_when_a_rule_raises(
             bucket=bucket,
             enable_slack_notifications=True,
         )
-    reported = await read_reported_issues(mock_s3_async_client, bucket)
-    posts = slack.chat_postMessage.call_count
+    assert slack.chat_postMessage.call_count == 2
+    assert await read_reported_issues(mock_s3_async_client, bucket) == (
+        ONE_ISSUE_REPORTED
+    )
 
     # one_issue's rule now fails, which must not read as its issue being fixed
     with patch("flows.wikibase_export.RULES", [broken_rule]):
@@ -245,8 +264,10 @@ async def test_flow_does_not_report_when_a_rule_raises(
                 enable_slack_notifications=True,
             )
 
-    assert slack.chat_postMessage.call_count == posts
-    assert await read_reported_issues(mock_s3_async_client, bucket) == reported
+    assert slack.chat_postMessage.call_count == 2
+    assert await read_reported_issues(mock_s3_async_client, bucket) == (
+        ONE_ISSUE_REPORTED
+    )
 
 
 @pytest.mark.asyncio
