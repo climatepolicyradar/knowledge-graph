@@ -1,6 +1,6 @@
 # Multi-stage build for Next.js 15 application
 # Stage 1: Builder - use full node image (has all build tools)
-FROM node:20 AS builder
+FROM node:26 AS builder
 
 ARG TARGETOS
 ARG TARGETARCH
@@ -53,7 +53,7 @@ RUN npm rebuild
 RUN npm run build
 
 # Stage 2: Production runtime
-FROM node:20-slim
+FROM node:26-slim
 
 WORKDIR /app
 
